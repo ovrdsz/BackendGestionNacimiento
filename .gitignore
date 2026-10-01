@@ -216,3 +216,15 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Django generated files
+backend/staticfiles/
+backend/media/
+
+# Docker Compose local overrides
+docker-compose.override.yml
+
+# Editor and operating system files
+.DS_Store
+.vscode/
+.idea/
