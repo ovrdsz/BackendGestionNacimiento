@@ -1,0 +1,33 @@
+from django.contrib import admin
+from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
+
+from .models import Usuario
+
+
+@admin.register(Usuario)
+class UsuarioAdmin(BaseUserAdmin):
+    list_display = ('email', 'nombre', 'rut', 'rol', 'puede_dar_conformidad', 'puede_reabrir', 'is_active')
+    list_filter = ('rol', 'puede_dar_conformidad', 'puede_reabrir', 'is_active')
+    search_fields = ('email', 'nombre', 'rut')
+    ordering = ('nombre',)
+
+    fieldsets = (
+        (None, {'fields': ('email', 'password')}),
+        ('Información Personal', {'fields': ('nombre', 'rut')}),
+        ('Rol y Atribuciones', {'fields': ('rol', 'puede_dar_conformidad', 'puede_reabrir')}),
+        ('Permisos y Estado', {'fields': ('is_active', 'is_staff', 'is_superuser', 'groups', 'user_permissions')}),
+        ('Fechas', {'fields': ('last_login', 'created_at', 'updated_at')}),
+    )
+
+    readonly_fields = ('created_at', 'updated_at', 'last_login')
+
+    add_fieldsets = (
+        (
+            None,
+            {
+                'classes': ('wide',),
+                'fields': ('email', 'nombre', 'rut', 'rol', 'password', 'puede_dar_conformidad', 'puede_reabrir'),
+            },
+        ),
+    )
+

@@ -1,0 +1,85 @@
+from django.contrib.auth.models import AbstractBaseUser, BaseUserManager, PermissionsMixin
+from django.db import models
+
+
+class RolUsuario(models.TextChoices):
+    ADMINISTRADOR = 'administrador', 'Administrador'
+    DIRECTOR = 'director', 'Director'
+    USUARIO_MUNICIPAL = 'usuario_municipal', 'Usuario Municipal'
+    SUPERVISOR_EMPRESA = 'supervisor_empresa', 'Supervisor de Empresa'
+
+
+class UsuarioManager(BaseUserManager):
+    def create_user(self, email, password=None, **extra_fields):
+        if not email:
+            raise ValueError('El correo electrónico es obligatorio')
+        email = self.normalize_email(email)
+        user = self.model(email=email, **extra_fields)
+        if password:
+            user.set_password(password)
+        else:
+            user.set_unusable_password()
+        user.save(using=self._db)
+        return user
+
+    def create_superuser(self, email, password=None, **extra_fields):
+        extra_fields.setdefault('is_staff', True)
+        extra_fields.setdefault('is_superuser', True)
+        extra_fields.setdefault('rol', RolUsuario.ADMINISTRADOR)
+        extra_fields.setdefault('puede_dar_conformidad', True)
+        extra_fields.setdefault('puede_reabrir', True)
+
+        if extra_fields.get('is_staff') is not True:
+            raise ValueError('El superusuario debe tener is_staff=True.')
+        if extra_fields.get('is_superuser') is not True:
+            raise ValueError('El superusuario debe tener is_superuser=True.')
+
+        return self.create_user(email, password, **extra_fields)
+
+
+class Usuario(AbstractBaseUser, PermissionsMixin):
+    rut = models.CharField(
+        max_length=12,
+        unique=True,
+        null=True,
+        blank=True,
+        verbose_name='RUT',
+        help_text='RUT institucional o personal, ej. 12345678-9',
+    )
+    nombre = models.CharField(max_length=150, verbose_name='Nombre completo')
+    email = models.EmailField(max_length=150, unique=True, verbose_name='Correo electrónico')
+    rol = models.CharField(
+        max_length=30,
+        choices=RolUsuario.choices,
+        default=RolUsuario.USUARIO_MUNICIPAL,
+        verbose_name='Rol',
+    )
+    puede_dar_conformidad = models.BooleanField(
+        default=False,
+        verbose_name='Puede dar conformidad y cerrar tickets',
+        help_text='Atribución formal requerida para visar subsanaciones y cerrar tickets',
+    )
+    puede_reabrir = models.BooleanField(
+        default=False,
+        verbose_name='Puede reabrir tickets cerrados',
+        help_text='Atribución formal requerida para reabrir tickets cerrados',
+    )
+    is_active = models.BooleanField(default=True, verbose_name='Activo')
+    is_staff = models.BooleanField(default=False, verbose_name='Es staff (Acceso al panel de administración)')
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name='Fecha de registro')
+    updated_at = models.DateTimeField(auto_now=True, verbose_name='Última actualización')
+
+    objects = UsuarioManager()
+
+    USERNAME_FIELD = 'email'
+    REQUIRED_FIELDS = ['nombre']
+
+    class Meta:
+        db_table = 'usuarios'
+        verbose_name = 'Usuario'
+        verbose_name_plural = 'Usuarios'
+        ordering = ['nombre']
+
+    def __str__(self):
+        return f"{self.nombre} ({self.get_rol_display()}) - {self.email}"
+

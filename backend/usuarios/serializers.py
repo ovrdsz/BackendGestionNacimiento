@@ -1,0 +1,49 @@
+from drf_spectacular.utils import extend_schema_field
+from rest_framework import serializers
+
+from .models import RolUsuario, Usuario
+
+
+class EmpresaResumenSerializer(serializers.Serializer):
+    rut = serializers.CharField()
+    nombre = serializers.CharField()
+
+
+class UsuarioSerializer(serializers.ModelSerializer):
+    correo = serializers.EmailField(source='email', read_only=True)
+    rol_frontend = serializers.SerializerMethodField()
+    empresa = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Usuario
+        fields = [
+            'id',
+            'nombre',
+            'correo',
+            'rut',
+            'rol',
+            'rol_frontend',
+            'puede_dar_conformidad',
+            'puede_reabrir',
+            'empresa',
+        ]
+
+    @extend_schema_field(serializers.ChoiceField(choices=['MUNICIPAL', 'EMPRESA']))
+    def get_rol_frontend(self, obj) -> str:
+        if obj.rol == RolUsuario.SUPERVISOR_EMPRESA:
+            return 'EMPRESA'
+        return 'MUNICIPAL'
+
+    @extend_schema_field(EmpresaResumenSerializer)
+    def get_empresa(self, obj):
+        if hasattr(obj, 'perfil_supervisor') and obj.perfil_supervisor.empresa:
+            return {
+                'rut': obj.perfil_supervisor.empresa.rut,
+                'nombre': obj.perfil_supervisor.empresa.nombre,
+            }
+        return None
+
+
+class LoginSerializer(serializers.Serializer):
+    correo = serializers.EmailField(required=True)
+    password = serializers.CharField(required=True, write_only=True)
