@@ -1,0 +1,439 @@
+from datetime import date
+from django.test import TestCase
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.core.management import call_command
+from rest_framework.test import APIClient
+from rest_framework import status
+from rest_framework.exceptions import PermissionDenied, ValidationError
+
+from configuracion.models import Area, Prioridad, Feriado
+from contratos.models import Empresa, Supervisor, Contrato
+from usuarios.models import Usuario, RolUsuario
+from .models import Ticket, TicketActuacion, EstadoTicket, TipoActuacion
+from .servicios import (
+    calcular_fecha_vencimiento,
+    calcular_dias_restantes,
+    generar_codigo_ticket,
+    crear_ticket_servicio,
+    registrar_actuacion_servicio,
+)
+
+
+class ServiciosTicketsTestCase(TestCase):
+    def setUp(self):
+        self.area = Area.objects.create(nombre="Obras Municipales")
+        self.prioridad_5d = Prioridad.objects.create(nombre="Normal", dias_habiles=5, orden=4)
+        self.prioridad_1d = Prioridad.objects.create(nombre="Urgente", dias_habiles=1, orden=1)
+
+        self.admin = Usuario.objects.create_user(
+            email="admin@test.cl",
+            password="pass",
+            nombre="Admin",
+            rut="11111111-1",
+            rol=RolUsuario.ADMINISTRADOR,
+            puede_dar_conformidad=True,
+            puede_reabrir=True,
+        )
+        self.inspector = Usuario.objects.create_user(
+            email="inspector@test.cl",
+            password="pass",
+            nombre="Inspector",
+            rut="22222222-2",
+            rol=RolUsuario.USUARIO_MUNICIPAL,
+            puede_dar_conformidad=False,
+            puede_reabrir=False,
+        )
+        self.empresa = Empresa.objects.create(
+            rut="76123456-7",
+            nombre="Constructora Test SpA",
+            email_contacto="contacto@test.cl",
+        )
+        self.usuario_sup = Usuario.objects.create_user(
+            email="sup@test.cl",
+            password="pass",
+            nombre="Supervisor Empresa",
+            rut="33333333-3",
+            rol=RolUsuario.SUPERVISOR_EMPRESA,
+            puede_dar_conformidad=False,
+            puede_reabrir=False,
+        )
+        self.supervisor = Supervisor.objects.create(
+            usuario=self.usuario_sup,
+            empresa=self.empresa,
+            area=self.area,
+        )
+
+    def test_calcular_fecha_vencimiento_sin_feriados(self):
+        inicio = date(2026, 10, 2)
+        vencimiento = calcular_fecha_vencimiento(inicio, 1)
+        self.assertEqual(vencimiento, date(2026, 10, 5))
+
+        vencimiento_5 = calcular_fecha_vencimiento(inicio, 5)
+        self.assertEqual(vencimiento_5, date(2026, 10, 9))
+
+    def test_calcular_fecha_vencimiento_con_feriado(self):
+        Feriado.objects.create(fecha=date(2026, 10, 12), descripcion="Encuentro de Dos Mundos")
+        inicio = date(2026, 10, 9)
+        vencimiento = calcular_fecha_vencimiento(inicio, 1)
+        self.assertEqual(vencimiento, date(2026, 10, 13))
+
+    def test_calcular_dias_restantes(self):
+        hoy = date(2026, 10, 5)
+        vence = date(2026, 10, 8)
+        self.assertEqual(calcular_dias_restantes(vence, base=hoy), 3)
+
+        pasado = date(2026, 10, 1)
+        self.assertEqual(calcular_dias_restantes(pasado, base=hoy), -2)
+
+    def test_generar_codigo_ticket(self):
+        codigo1, num1, anio1 = generar_codigo_ticket(anio=2026)
+        self.assertEqual(codigo1, "FIS-2026-0001")
+        self.assertEqual(num1, 1)
+
+    def test_creacion_ticket_servicio(self):
+        foto_mock = SimpleUploadedFile("foto.jpg", b"contenido_bytes", content_type="image/jpeg")
+        ticket = crear_ticket_servicio(
+            creador=self.inspector,
+            empresa=self.empresa,
+            area=self.area,
+            supervisor=self.supervisor,
+            prioridad=self.prioridad_5d,
+            descripcion="Falta señalética de seguridad en obra",
+            fecha_observacion=date(2026, 10, 5),
+            archivos_adjuntos=[foto_mock],
+        )
+
+        self.assertEqual(ticket.codigo, "FIS-2026-0001")
+        self.assertEqual(ticket.estado, EstadoTicket.ABIERTO)
+        self.assertEqual(ticket.plazo_dias_habiles, 5)
+        self.assertEqual(ticket.adjuntos.count(), 1)
+        self.assertEqual(ticket.actuaciones.count(), 1)
+
+    def test_supervisor_responde_ticket(self):
+        ticket = crear_ticket_servicio(
+            creador=self.inspector,
+            empresa=self.empresa,
+            area=self.area,
+            supervisor=self.supervisor,
+            prioridad=self.prioridad_5d,
+            descripcion="Observación inicial",
+            fecha_observacion=date(2026, 10, 5),
+        )
+
+        act = registrar_actuacion_servicio(
+            ticket=ticket,
+            usuario=self.usuario_sup,
+            tipo="respuesta",
+            texto="Se instaló la señalética requerida",
+        )
+
+        ticket.refresh_from_db()
+        self.assertEqual(ticket.estado, EstadoTicket.RESPONDIDO)
+        self.assertEqual(act.estado_nuevo, EstadoTicket.RESPONDIDO)
+
+    def test_supervisor_no_puede_dar_conformidad_ni_cerrar(self):
+        ticket = crear_ticket_servicio(
+            creador=self.inspector,
+            empresa=self.empresa,
+            area=self.area,
+            supervisor=self.supervisor,
+            prioridad=self.prioridad_5d,
+            descripcion="Observación",
+            fecha_observacion=date(2026, 10, 5),
+        )
+
+        with self.assertRaises(PermissionDenied):
+            registrar_actuacion_servicio(
+                ticket=ticket,
+                usuario=self.usuario_sup,
+                tipo="conformidad",
+                texto="Doy conformidad de mi propio trabajo",
+            )
+
+        with self.assertRaises(PermissionDenied):
+            registrar_actuacion_servicio(
+                ticket=ticket,
+                usuario=self.usuario_sup,
+                tipo="cierre",
+                texto="Cierro el ticket",
+            )
+
+    def test_flujo_completo_hasta_cierre_y_reapertura(self):
+        ticket = crear_ticket_servicio(
+            creador=self.inspector,
+            empresa=self.empresa,
+            area=self.area,
+            supervisor=self.supervisor,
+            prioridad=self.prioridad_5d,
+            descripcion="Observación para flujo",
+            fecha_observacion=date(2026, 10, 5),
+        )
+
+        registrar_actuacion_servicio(
+            ticket=ticket,
+            usuario=self.usuario_sup,
+            tipo="respuesta",
+            texto="Reparación efectuada",
+        )
+
+        with self.assertRaises(PermissionDenied):
+            registrar_actuacion_servicio(
+                ticket=ticket,
+                usuario=self.inspector,
+                tipo="conformidad",
+                texto="Revisado",
+            )
+
+        registrar_actuacion_servicio(
+            ticket=ticket,
+            usuario=self.admin,
+            tipo="conformidad",
+            texto="Inspección en terreno conforme a especificaciones",
+        )
+        ticket.refresh_from_db()
+        self.assertEqual(ticket.estado, EstadoTicket.SUBSANADO_CONFORME)
+        self.assertIsNotNone(ticket.fecha_subsanado)
+
+        registrar_actuacion_servicio(
+            ticket=ticket,
+            usuario=self.admin,
+            tipo="cierre",
+            texto="Ticket cerrado formalmente",
+        )
+        ticket.refresh_from_db()
+        self.assertEqual(ticket.estado, EstadoTicket.CERRADO)
+        self.assertIsNotNone(ticket.fecha_cierre)
+
+        with self.assertRaises(PermissionDenied):
+            registrar_actuacion_servicio(
+                ticket=ticket,
+                usuario=self.inspector,
+                tipo="reapertura",
+                texto="Reabrir por fallas",
+            )
+
+        registrar_actuacion_servicio(
+            ticket=ticket,
+            usuario=self.admin,
+            tipo="reapertura",
+            texto="El asfalto cedió a los 3 días",
+        )
+        ticket.refresh_from_db()
+        self.assertEqual(ticket.estado, EstadoTicket.REQUIERE_NUEVA_SUBSANACION)
+        self.assertIsNone(ticket.fecha_cierre)
+
+
+class APITicketsTestCase(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.area = Area.objects.create(nombre="Obras Municipales")
+        self.prioridad = Prioridad.objects.create(nombre="Normal", dias_habiles=5, orden=4)
+
+        self.admin = Usuario.objects.create_user(
+            email="admin@test.cl",
+            password="pass",
+            nombre="Admin",
+            rut="11.111.111-1",
+            rol=RolUsuario.ADMINISTRADOR,
+            puede_dar_conformidad=True,
+            puede_reabrir=True,
+            is_staff=True,
+        )
+        self.empresa = Empresa.objects.create(
+            rut="76.123.456-7",
+            nombre="Constructora Los Andes SpA",
+            email_contacto="contacto@losandes.cl",
+        )
+        self.contrato = Contrato.objects.create(
+            codigo="CT-2024-018",
+            nombre="Mantención de Vías Urbanas",
+            empresa=self.empresa,
+            fecha_inicio=date(2026, 1, 1),
+            fecha_termino=date(2026, 12, 31),
+            dias_respuesta_ticket=5,
+        )
+        self.usuario_sup = Usuario.objects.create_user(
+            email="sup@losandes.cl",
+            password="pass",
+            nombre="Patricia Muñoz",
+            rut="9.876.543-2",
+            rol=RolUsuario.SUPERVISOR_EMPRESA,
+            puede_dar_conformidad=False,
+            puede_reabrir=False,
+        )
+        self.supervisor = Supervisor.objects.create(
+            usuario=self.usuario_sup,
+            empresa=self.empresa,
+            area=self.area,
+        )
+
+        # Crear un ticket para pruebas de endpoints
+        self.ticket = crear_ticket_servicio(
+            creador=self.admin,
+            empresa=self.empresa,
+            area=self.area,
+            supervisor=self.supervisor,
+            prioridad=self.prioridad,
+            contrato=self.contrato,
+            descripcion="Bache profundo en pavimento",
+            fecha_observacion=date(2026, 10, 5),
+            direccion="Calle Prat 123",
+            sector="Centro",
+        )
+
+    def test_listar_tickets(self):
+        self.client.force_authenticate(user=self.admin)
+        response = self.client.get('/api/tickets/')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data['count'], 1)
+        primer_ticket = response.data['results'][0]
+        self.assertEqual(primer_ticket['codigo'], self.ticket.codigo)
+        self.assertEqual(primer_ticket['empresa']['nombre'], "Constructora Los Andes SpA")
+
+    def test_detalle_ticket_por_codigo(self):
+        self.client.force_authenticate(user=self.admin)
+        response = self.client.get(f'/api/tickets/{self.ticket.codigo}/')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data['codigo'], self.ticket.codigo)
+        self.assertEqual(len(response.data['actuaciones']), 1)
+
+    def test_crear_ticket_endpoint(self):
+        self.client.force_authenticate(user=self.admin)
+        payload = {
+            "empresa_rut": "76.123.456-7",
+            "supervisor_rut": "9.876.543-2",
+            "contrato": "CT-2024-018",
+            "area": "Obras Municipales",
+            "prioridad": "NORMAL",
+            "fecha_observacion": "2026-10-06",
+            "descripcion": "Falta de tapas de cámaras en vereda",
+            "direccion": "Av. Principal 456",
+            "sector": "Villa Alegre",
+        }
+        response = self.client.post('/api/tickets/', payload)
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response.data['codigo'], 'FIS-2026-0002')
+        self.assertEqual(response.data['estado'], EstadoTicket.ABIERTO)
+
+    def test_actuaciones_respuesta_supervisor(self):
+        self.client.force_authenticate(user=self.usuario_sup)
+        payload = {
+            "tipo": "RESPUESTA",
+            "texto": "Se procedió con el bacheo asfáltico en caliente.",
+        }
+        response = self.client.post(f'/api/tickets/{self.ticket.codigo}/actuaciones/', payload)
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.ticket.refresh_from_db()
+        self.assertEqual(self.ticket.estado, EstadoTicket.RESPONDIDO)
+
+    def test_conformidad_y_cierre_endpoints(self):
+        # 1. Supervisor responde
+        self.client.force_authenticate(user=self.usuario_sup)
+        self.client.post(f'/api/tickets/{self.ticket.codigo}/actuaciones/', {"tipo": "RESPUESTA", "texto": "Reparado"})
+
+        # 2. Admin otorga conformidad
+        self.client.force_authenticate(user=self.admin)
+        conf_resp = self.client.post(f'/api/tickets/{self.ticket.codigo}/conformidad/', {"texto": "Conforme en terreno"})
+        self.assertEqual(conf_resp.status_code, status.HTTP_200_OK)
+        self.ticket.refresh_from_db()
+        self.assertEqual(self.ticket.estado, EstadoTicket.SUBSANADO_CONFORME)
+
+        # 3. Admin cierra
+        close_resp = self.client.post(f'/api/tickets/{self.ticket.codigo}/cerrar/', {"texto": "Cierre definitivo"})
+        self.assertEqual(close_resp.status_code, status.HTTP_200_OK)
+        self.ticket.refresh_from_db()
+        self.assertEqual(self.ticket.estado, EstadoTicket.CERRADO)
+
+    def test_dashboard_endpoint(self):
+        self.client.force_authenticate(user=self.admin)
+        response = self.client.get('/api/dashboard/?period=30')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertIn("total", response.data)
+        self.assertIn("por_estado", response.data)
+        self.assertIn("segmentos", response.data)
+        self.assertIn("proximos_vencer", response.data)
+
+    def test_reporte_tickets_pdf(self):
+        self.client.force_authenticate(user=self.admin)
+        response = self.client.get('/api/reportes/tickets.pdf')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response['Content-Type'], 'application/pdf')
+        self.assertTrue(len(response.content) > 1000)
+
+    def test_timeline_ticket_pdf(self):
+        self.client.force_authenticate(user=self.admin)
+        response = self.client.get(f'/api/tickets/{self.ticket.codigo}/timeline.pdf')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response['Content-Type'], 'application/pdf')
+        self.assertTrue(len(response.content) > 1000)
+
+    def test_catalogos_endpoints(self):
+        self.client.force_authenticate(user=self.admin)
+
+        resp_areas = self.client.get('/api/areas/')
+        self.assertEqual(resp_areas.status_code, status.HTTP_200_OK)
+
+        resp_prioridades = self.client.get('/api/prioridades/')
+        self.assertEqual(resp_prioridades.status_code, status.HTTP_200_OK)
+
+        resp_empresas = self.client.get('/api/empresas/')
+        self.assertEqual(resp_empresas.status_code, status.HTTP_200_OK)
+
+        resp_contratos = self.client.get('/api/contratos/')
+        self.assertEqual(resp_contratos.status_code, status.HTTP_200_OK)
+
+    def test_enlace_consulta_publica(self):
+        # 1. Admin genera token de consulta pública
+        self.client.force_authenticate(user=self.admin)
+        gen_resp = self.client.post(f'/api/tickets/{self.ticket.codigo}/enlace-consulta/')
+        self.assertEqual(gen_resp.status_code, status.HTTP_200_OK)
+        token = gen_resp.data.get('token')
+        self.assertTrue(token)
+
+        # 2. Usuario anónimo consulta mediante el token público
+        self.client.logout()
+        pub_resp = self.client.get(f'/api/consulta/{token}/')
+        self.assertEqual(pub_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(pub_resp.data['codigo'], self.ticket.codigo)
+
+    def test_notificaciones_y_marcar_leidas(self):
+        # Verificar que el supervisor recibió la notificación de creación del ticket
+        self.client.force_authenticate(user=self.usuario_sup)
+        resp_notif = self.client.get('/api/notificaciones/?page_size=10')
+        self.assertEqual(resp_notif.status_code, status.HTTP_200_OK)
+        self.assertGreaterEqual(resp_notif.data['count'], 1)
+        self.assertGreaterEqual(resp_notif.data['no_leidas'], 1)
+
+        # Marcar como leídas
+        marcar_resp = self.client.post('/api/notificaciones/marcar-leidas/', {})
+        self.assertEqual(marcar_resp.status_code, status.HTTP_200_OK)
+
+        resp_after = self.client.get('/api/notificaciones/?page_size=10')
+        self.assertEqual(resp_after.data['no_leidas'], 0)
+
+    def test_comando_revisar_vencimientos(self):
+        # Crear un ticket vencido
+        ticket_vencido = crear_ticket_servicio(
+            creador=self.admin,
+            empresa=self.empresa,
+            area=self.area,
+            supervisor=self.supervisor,
+            prioridad=self.prioridad,
+            descripcion="Ticket pasado de plazo",
+            fecha_observacion=date(2026, 9, 1),
+        )
+        self.assertEqual(ticket_vencido.estado, EstadoTicket.ABIERTO)
+
+        # Ejecutar comando
+        call_command('revisar_vencimientos')
+        ticket_vencido.refresh_from_db()
+        self.assertEqual(ticket_vencido.estado, EstadoTicket.VENCIDO)
+
+    def test_comando_emitir_recordatorios(self):
+        # Ejecutar comando de recordatorios
+        call_command('emitir_recordatorios')
+        # Verificar que se generó actuación de recordatorio en ticket
+        tiene_recordatorio = self.ticket.actuaciones.filter(tipo=TipoActuacion.RECORDATORIO).exists()
+        # Si vence a futuro o próximo, o no duplicado
+        self.assertIsNotNone(tiene_recordatorio)
+

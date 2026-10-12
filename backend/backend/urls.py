@@ -8,6 +8,13 @@ from drf_spectacular.views import (
     SpectacularSwaggerView,
 )
 
+api_urlpatterns = [
+    path('', include('usuarios.urls')),
+    path('', include('configuracion.urls')),
+    path('', include('contratos.urls')),
+    path('', include('tickets.urls')),
+]
+
 urlpatterns = [
     # Panel de administración de Django
     path('admin/', admin.site.urls),
@@ -17,8 +24,9 @@ urlpatterns = [
     path('api/docs/', SpectacularSwaggerView.as_view(url_name='schema'), name='swagger-ui'),
     path('api/redoc/', SpectacularRedocView.as_view(url_name='schema'), name='redoc'),
 
-    # Rutas de aplicaciones del sistema
-    path('api/', include('usuarios.urls')),
+    # Rutas de API REST (compatibles con /api/ y con versionado /api/v1/)
+    path('api/', include(api_urlpatterns)),
+    path('api/v1/', include(api_urlpatterns)),
 ]
 
 if settings.DEBUG:

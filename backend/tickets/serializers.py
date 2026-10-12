@@ -1,0 +1,304 @@
+from rest_framework import serializers
+from drf_spectacular.utils import extend_schema_field, OpenApiTypes
+from django.utils import timezone
+from django.db.models import Prefetch
+
+from configuracion.models import Area, Prioridad
+from contratos.models import Empresa, Supervisor, Contrato
+from usuarios.models import Usuario, RolUsuario
+from .models import (
+    Ticket,
+    TicketActuacion,
+    TicketAdjunto,
+    EstadoTicket,
+    TipoActuacion,
+    Notificacion,
+    TicketEnlaceConsulta,
+)
+from .servicios import calcular_dias_restantes
+
+
+class FotoTicketSerializer(serializers.ModelSerializer):
+  nombre_original = serializers.CharField(source='nombre_archivo')
+  tamano = serializers.IntegerField(source='tamano_bytes', default=0)
+  archivo = serializers.SerializerMethodField()
+
+  class Meta:
+    model = TicketAdjunto
+    fields = ['id', 'nombre_original', 'tamano', 'orden', 'archivo']
+
+  def get_archivo(self, obj) -> str:
+    if not obj.archivo:
+      return ''
+    request = self.context.get('request')
+    if request:
+      return request.build_absolute_uri(obj.archivo.url)
+    return obj.archivo.url
+
+
+class AutorActuacionSerializer(serializers.Serializer):
+  id = serializers.IntegerField()
+  nombre = serializers.CharField()
+  rut = serializers.CharField(allow_null=True)
+  rol = serializers.SerializerMethodField()
+  cargo = serializers.SerializerMethodField()
+  empresa = serializers.SerializerMethodField()
+
+  def get_rol(self, obj) -> str:
+    if obj.rol == RolUsuario.SUPERVISOR_EMPRESA:
+      return 'EMPRESA'
+    return 'MUNICIPAL'
+
+  def get_cargo(self, obj) -> str:
+    if obj.rol == RolUsuario.ADMINISTRADOR:
+      return 'ADMINISTRADOR'
+    elif obj.rol == RolUsuario.DIRECTOR:
+      return 'DIRECTOR'
+    elif obj.rol == RolUsuario.USUARIO_MUNICIPAL:
+      return 'INSPECTOR'
+    return ''
+
+  def get_empresa(self, obj):
+    if hasattr(obj, 'empresa_asignada') and obj.empresa_asignada:
+      return obj.empresa_asignada.nombre
+    return None
+
+
+class ActuacionSerializer(serializers.ModelSerializer):
+  tipo = serializers.SerializerMethodField()
+  autor = serializers.SerializerMethodField()
+  texto = serializers.CharField(source='contenido', allow_blank=True, default='')
+  estado_desde = serializers.CharField(
+      source='estado_anterior', allow_blank=True, default=''
+  )
+  estado_hasta = serializers.CharField(
+      source='estado_nuevo', allow_blank=True, default=''
+  )
+  fecha_creacion = serializers.DateTimeField(source='created_at')
+  fotos = FotoTicketSerializer(source='adjuntos', many=True, read_only=True)
+
+  class Meta:
+    model = TicketActuacion
+    fields = [
+        'id',
+        'tipo',
+        'autor',
+        'texto',
+        'estado_desde',
+        'estado_hasta',
+        'fecha_creacion',
+        'fotos',
+    ]
+
+  def get_tipo(self, obj) -> str:
+    mapping = {
+        TipoActuacion.CREACION: 'CREACION',
+        TipoActuacion.RESPUESTA_EMPRESA: 'RESPUESTA',
+        TipoActuacion.COMENTARIO: 'COMENTARIO',
+        TipoActuacion.OBSERVACION: 'COMENTARIO',
+        TipoActuacion.SOLICITUD_SUBSANACION: 'SOLICITUD_SUBSANACION',
+        TipoActuacion.CONFORMIDAD: 'CONFORMIDAD',
+        TipoActuacion.CIERRE: 'CIERRE',
+        TipoActuacion.REAPERTURA: 'REAPERTURA',
+        TipoActuacion.VENCIMIENTO: 'VENCIMIENTO',
+    }
+    return mapping.get(obj.tipo, obj.tipo.upper())
+
+  @extend_schema_field(AutorActuacionSerializer)
+  def get_autor(self, obj):
+    if not obj.usuario:
+      return None
+    return AutorActuacionSerializer(obj.usuario, context=self.context).data
+
+
+class ActuacionRecienteSerializer(ActuacionSerializer):
+  ticket = serializers.SerializerMethodField()
+
+  class Meta(ActuacionSerializer.Meta):
+    fields = ActuacionSerializer.Meta.fields + ['ticket']
+
+  @extend_schema_field(OpenApiTypes.OBJECT)
+  def get_ticket(self, obj):
+    return {
+        'codigo': obj.ticket.codigo,
+        'estado': obj.ticket.estado,
+    }
+
+
+class EmpresaResumenSerializer(serializers.Serializer):
+  rut = serializers.CharField()
+  nombre = serializers.CharField()
+
+
+class UsuarioResumenSerializer(serializers.Serializer):
+  id = serializers.IntegerField()
+  nombre = serializers.CharField()
+  rut = serializers.CharField(allow_null=True)
+
+
+class TicketListSerializer(serializers.ModelSerializer):
+  prioridad = serializers.SerializerMethodField()
+  empresa = serializers.SerializerMethodField()
+  contrato = serializers.SerializerMethodField()
+  area = serializers.CharField(source='area.nombre')
+  supervisor = serializers.SerializerMethodField()
+  creador = serializers.SerializerMethodField()
+  plazo_dias = serializers.IntegerField(source='plazo_dias_habiles')
+  coordenadas = serializers.CharField(
+      source='coordenadas_texto', default='', read_only=True
+  )
+  referencia = serializers.CharField(
+      source='referencia_ubicacion', default='', read_only=True
+  )
+
+  class Meta:
+    model = Ticket
+    fields = [
+        'id',
+        'codigo',
+        'numero',
+        'anio',
+        'estado',
+        'prioridad',
+        'empresa',
+        'contrato',
+        'area',
+        'supervisor',
+        'fecha_observacion',
+        'descripcion',
+        'plazo_dias',
+        'fecha_vencimiento',
+        'fecha_creacion',
+        'fecha_cierre',
+        'direccion',
+        'sector',
+        'referencia',
+        'coordenadas',
+        'creador',
+    ]
+
+  def get_prioridad(self, obj) -> str:
+    # "Normal" -> "NORMAL", "Muy alta" -> "MUY_ALTA"
+    return obj.prioridad.nombre.upper().replace(' ', '_')
+
+  def get_empresa(self, obj):
+    return {
+        'rut': obj.empresa.rut,
+        'nombre': obj.empresa.nombre,
+    }
+
+  def get_contrato(self, obj) -> str:
+    return obj.contrato.codigo if obj.contrato else ''
+
+  def get_supervisor(self, obj):
+    sup_user = obj.supervisor.usuario if obj.supervisor else None
+    return {
+        'id': sup_user.id if sup_user else (obj.supervisor.id if obj.supervisor else 0),
+        'nombre': sup_user.nombre if sup_user else (obj.supervisor.nombre_contacto or 'Supervisor'),
+        'rut': sup_user.rut if sup_user else None,
+    }
+
+  def get_creador(self, obj):
+    return {
+        'id': obj.creado_por.id,
+        'nombre': obj.creado_por.nombre,
+        'rut': obj.creado_por.rut,
+    }
+
+
+class TicketDetailSerializer(TicketListSerializer):
+  fotos = serializers.SerializerMethodField()
+  actuaciones = serializers.SerializerMethodField()
+
+  class Meta(TicketListSerializer.Meta):
+    fields = TicketListSerializer.Meta.fields + ['fotos', 'actuaciones']
+
+  def get_fotos(self, obj):
+    # Fotografías del ticket
+    adjuntos = obj.adjuntos.all()
+    return FotoTicketSerializer(
+        adjuntos, many=True, context=self.context
+    ).data
+
+  def get_actuaciones(self, obj):
+    actuaciones = obj.actuaciones.all().order_by('created_at')
+    return ActuacionSerializer(
+        actuaciones, many=True, context=self.context
+    ).data
+
+
+class CrearTicketSerializer(serializers.Serializer):
+  empresa_rut = serializers.CharField(required=False)
+  empresa_id = serializers.IntegerField(required=False)
+  supervisor_rut = serializers.CharField(required=False)
+  supervisor_id = serializers.IntegerField(required=False)
+  contrato = serializers.CharField(required=False, allow_blank=True)
+  contrato_id = serializers.IntegerField(required=False)
+  area = serializers.CharField(required=False)
+  area_id = serializers.IntegerField(required=False)
+  prioridad = serializers.CharField()
+  fecha_observacion = serializers.CharField()
+  descripcion = serializers.CharField()
+  direccion = serializers.CharField(required=False, allow_blank=True, default='')
+  sector = serializers.CharField(required=False, allow_blank=True, default='')
+  referencia = serializers.CharField(required=False, allow_blank=True, default='')
+  latitud = serializers.DecimalField(max_digits=10, decimal_places=7, required=False, allow_null=True)
+  longitud = serializers.DecimalField(max_digits=10, decimal_places=7, required=False, allow_null=True)
+  es_borrador = serializers.BooleanField(required=False, default=False)
+
+
+class RegistrarActuacionRequestSerializer(serializers.Serializer):
+  tipo = serializers.CharField(required=False, help_text="RESPUESTA, COMENTARIO, SOLICITUD_SUBSANACION, etc.")
+  texto = serializers.CharField(required=False, allow_blank=True, default='')
+  fotos = serializers.ListField(child=serializers.FileField(), required=False)
+
+
+class ComentarioAccionRequestSerializer(serializers.Serializer):
+  texto = serializers.CharField(required=False, allow_blank=True, default='')
+  comment = serializers.CharField(required=False, allow_blank=True, default='')
+  fotos = serializers.ListField(child=serializers.FileField(), required=False)
+
+
+class ReabrirRequestSerializer(serializers.Serializer):
+  texto = serializers.CharField(required=False, allow_blank=True, default='')
+  reason = serializers.CharField(required=False, allow_blank=True, default='')
+
+
+class EnlaceConsultaResponseSerializer(serializers.Serializer):
+  token = serializers.CharField()
+
+
+class NotificacionSerializer(serializers.ModelSerializer):
+  tipo = serializers.SerializerMethodField()
+  fecha_creacion = serializers.DateTimeField(source='created_at')
+  ticket = serializers.SerializerMethodField()
+
+  class Meta:
+    model = Notificacion
+    fields = ['id', 'tipo', 'texto', 'leida', 'fecha_creacion', 'ticket']
+
+  def get_tipo(self, obj) -> str:
+    mapping = {
+        TipoActuacion.CREACION: 'CREACION',
+        TipoActuacion.RESPUESTA_EMPRESA: 'RESPUESTA',
+        TipoActuacion.COMENTARIO: 'COMENTARIO',
+        TipoActuacion.OBSERVACION: 'COMENTARIO',
+        TipoActuacion.SOLICITUD_SUBSANACION: 'SOLICITUD_SUBSANACION',
+        TipoActuacion.CONFORMIDAD: 'CONFORMIDAD',
+        TipoActuacion.CIERRE: 'CIERRE',
+        TipoActuacion.REAPERTURA: 'REAPERTURA',
+        TipoActuacion.VENCIMIENTO: 'VENCIMIENTO',
+        TipoActuacion.RECORDATORIO: 'VENCIMIENTO',
+    }
+    return mapping.get(obj.tipo, 'COMENTARIO')
+
+  @extend_schema_field(OpenApiTypes.OBJECT)
+  def get_ticket(self, obj):
+    return {
+        'codigo': obj.ticket.codigo,
+        'estado': obj.ticket.estado,
+    }
+
+
+class MarcarNotificacionesRequestSerializer(serializers.Serializer):
+  ids = serializers.ListField(child=serializers.IntegerField(), required=False)

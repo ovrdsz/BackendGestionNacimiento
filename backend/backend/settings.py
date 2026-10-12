@@ -49,6 +49,7 @@ INSTALLED_APPS = [
     'usuarios',
     'configuracion',
     'contratos',
+    'tickets',
 ]
 
 MIDDLEWARE = [
@@ -196,12 +197,25 @@ SPECTACULAR_SETTINGS = {
 }
 
 
-# Email
-# https://docs.djangoproject.com/en/6.1/topics/email/#topic-email-configuration
+# Email Configuration (Django 6 MAILERS - SMTP / OAuth 2.0 App Passwords / Console)
+DEFAULT_FROM_EMAIL = os.environ.get(
+    'DEFAULT_FROM_EMAIL',
+    'Plataforma Fiscalización Nacimiento <no-reply@nacimiento.cl>'
+)
 
 MAILERS = {
     'default': {
-        'BACKEND': 'django.core.mail.backends.console.EmailBackend',
+        'BACKEND': os.environ.get(
+            'EMAIL_BACKEND',
+            'django.core.mail.backends.console.EmailBackend' if DEBUG else 'django.core.mail.backends.smtp.EmailBackend'
+        ),
+        'OPTIONS': {
+            'host': os.environ.get('EMAIL_HOST', 'smtp.office365.com'),
+            'port': int(os.environ.get('EMAIL_PORT', 587)),
+            'use_tls': os.environ.get('EMAIL_USE_TLS', '1') == '1',
+            'username': os.environ.get('EMAIL_HOST_USER', ''),
+            'password': os.environ.get('EMAIL_HOST_PASSWORD', ''),
+        },
     },
 }
 

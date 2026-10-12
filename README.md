@@ -49,6 +49,23 @@ Este comando carga las prioridades oficiales, áreas municipales, parámetros de
 
 ---
 
+### 4. Ejecutar Pruebas Automatizadas
+Ejecutar la suite completa de pruebas unitarias y de integración:
+
+```bash
+docker compose exec web python manage.py test
+```
+
+### 5. Tareas Programadas y Verificación de Vencimientos
+Ejecutar la verificación periódica de plazos legales vencidos y la emisión de recordatorios automáticos:
+
+```bash
+docker compose exec web python manage.py revisar_vencimientos
+docker compose exec web python manage.py emitir_recordatorios
+```
+
+---
+
 ## Documentación Interactiva de la API (Swagger / OpenAPI 3)
 
 El backend cuenta con documentación OpenAPI 3 generada automáticamente mediante `drf-spectacular`:
@@ -66,8 +83,10 @@ El comando `poblar_datos_iniciales` registra las siguientes credenciales:
 | Rol | Correo / Usuario | Contraseña | Acceso / Propósito |
 | :--- | :--- | :--- | :--- |
 | Administrador | admin@nacimiento.cl | admin1234 | Panel administrativo `/admin/` y gestión total |
-| Director Municipal | director.obras@nacimiento.cl | director1234 | Visar conformidad y cerrar tickets |
-| Supervisor Contratista | supervisor@biobio.cl | supervisor1234 | Terreno, responder y adjuntar fotos |
+| Director Municipal | director.obras@nacimiento.cl | director1234 | Visar conformidad técnica y cerrar tickets |
+| Inspectora Municipal | carolina.vega@nacimiento.cl | carolina1234 | Crear observaciones y visar conformidad |
+| Supervisor Contratista | patricia.munoz@losandes.cl | supervisor1234 | Terreno, responder y adjuntar evidencias |
+| Supervisor Contratista | carlos.herrera@pavimentosurbanos.cl | supervisor1234 | Terreno, responder y adjuntar evidencias |
 
 - Panel de Administración Django: http://localhost:8000/admin/
 - API Base: http://localhost:8000/api/

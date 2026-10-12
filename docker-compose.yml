@@ -6,6 +6,7 @@ services:
       - .env
     environment:
       STATIC_ROOT: /staticfiles
+      TZ: America/Santiago
     ports:
       - "${DJANGO_PORT:-8000}:8000"
     volumes:
@@ -13,6 +14,24 @@ services:
     depends_on:
       db:
         condition: service_healthy
+    labels:
+      ofelia.enabled: "true"
+      ofelia.job-exec.revisar_vencimientos.schedule: "0 35 17 * * *"
+      ofelia.job-exec.revisar_vencimientos.command: "python manage.py revisar_vencimientos"
+      ofelia.job-exec.emitir_recordatorios.schedule: "0 30 8 * * 1-5"
+      ofelia.job-exec.emitir_recordatorios.command: "python manage.py emitir_recordatorios"
+
+  cron:
+    image: mcuadros/ofelia:latest
+    container_name: tickets_cron
+    restart: unless-stopped
+    environment:
+      - TZ=America/Santiago
+    depends_on:
+      - web
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    command: daemon --docker
 
   db:
     image: postgres:16-alpine
@@ -20,6 +39,7 @@ services:
       POSTGRES_DB: ${POSTGRES_DB}
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      TZ: America/Santiago
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
       interval: 5s

@@ -83,3 +83,15 @@ class Usuario(AbstractBaseUser, PermissionsMixin):
     def __str__(self):
         return f"{self.nombre} ({self.get_rol_display()}) - {self.email}"
 
+    @property
+    def supervisor_perfil(self):
+        try:
+            return self.perfil_supervisor
+        except Exception:
+            return None
+
+    @property
+    def empresa_asignada(self):
+        perfil = self.supervisor_perfil
+        return perfil.empresa if perfil else None
+
