@@ -1,17 +1,45 @@
-from rest_framework import generics
+from rest_framework import generics, status
+from rest_framework.views import APIView
+from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from drf_spectacular.utils import extend_schema
 
-from .models import Area, Prioridad, Feriado, ParametroSistema
+from usuarios.models import Usuario, RolUsuario
+from usuarios.serializers import UsuarioSerializer
+from contratos.models import Empresa
+from contratos.serializers import EmpresaSerializer
+
+from .models import Area, Prioridad, Feriado, ParametroSistema, DestinatarioNotificacion
 from .serializers import (
     AreaSerializer,
     PrioridadSerializer,
     FeriadoSerializer,
+    DestinatarioNotificacionSerializer,
     ParametroSistemaSerializer,
 )
 
 
-@extend_schema(summary="Listar áreas municipales")
+@extend_schema(summary="Configuración general del sistema")
+class ConfiguracionSistemaView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        param = ParametroSistema.objects.filter(clave='permitir_modificar_fecha').first()
+        permitir = param.valor.lower() in ('true', '1', 'si', 'yes') if param else True
+        return Response({'permitir_modificar_fecha': permitir})
+
+    def patch(self, request):
+        permitir = request.data.get('permitir_modificar_fecha', True)
+        param, _ = ParametroSistema.objects.get_or_create(
+            clave='permitir_modificar_fecha',
+            defaults={'descripcion': 'Permite modificar la fecha de observación'}
+        )
+        param.valor = str(permitir)
+        param.save()
+        return Response({'permitir_modificar_fecha': bool(permitir)})
+
+
+@extend_schema(summary="Listar y crear áreas municipales")
 class AreaListView(generics.ListCreateAPIView):
     permission_classes = [IsAuthenticated]
     serializer_class = AreaSerializer
@@ -21,8 +49,15 @@ class AreaListView(generics.ListCreateAPIView):
         return Area.objects.filter(activo=True).order_by('nombre')
 
 
-@extend_schema(summary="Listar prioridades del sistema")
-class PrioridadListView(generics.ListAPIView):
+@extend_schema(summary="Detalle, actualización y eliminación de área municipal")
+class AreaDetailView(generics.RetrieveUpdateDestroyAPIView):
+    permission_classes = [IsAuthenticated]
+    serializer_class = AreaSerializer
+    queryset = Area.objects.all()
+
+
+@extend_schema(summary="Listar y crear prioridades del sistema")
+class PrioridadListView(generics.ListCreateAPIView):
     permission_classes = [IsAuthenticated]
     serializer_class = PrioridadSerializer
     pagination_class = None
@@ -31,14 +66,45 @@ class PrioridadListView(generics.ListAPIView):
         return Prioridad.objects.filter(activo=True).order_by('orden')
 
 
-@extend_schema(summary="Listar feriados legales")
-class FeriadoListView(generics.ListAPIView):
+@extend_schema(summary="Detalle, actualización y eliminación de prioridad")
+class PrioridadDetailView(generics.RetrieveUpdateDestroyAPIView):
+    permission_classes = [IsAuthenticated]
+    serializer_class = PrioridadSerializer
+    queryset = Prioridad.objects.all()
+
+
+@extend_schema(summary="Listar y crear feriados legales")
+class FeriadoListView(generics.ListCreateAPIView):
     permission_classes = [IsAuthenticated]
     serializer_class = FeriadoSerializer
     pagination_class = None
 
     def get_queryset(self):
         return Feriado.objects.all().order_by('fecha')
+
+
+@extend_schema(summary="Detalle, actualización y eliminación de feriado")
+class FeriadoDetailView(generics.RetrieveUpdateDestroyAPIView):
+    permission_classes = [IsAuthenticated]
+    serializer_class = FeriadoSerializer
+    queryset = Feriado.objects.all()
+
+
+@extend_schema(summary="Listar y crear destinatarios de notificación")
+class DestinatarioNotificacionListView(generics.ListCreateAPIView):
+    permission_classes = [IsAuthenticated]
+    serializer_class = DestinatarioNotificacionSerializer
+    pagination_class = None
+
+    def get_queryset(self):
+        return DestinatarioNotificacion.objects.filter(activo=True).order_by('nombre')
+
+
+@extend_schema(summary="Detalle, actualización y eliminación de destinatario")
+class DestinatarioNotificacionDetailView(generics.RetrieveUpdateDestroyAPIView):
+    permission_classes = [IsAuthenticated]
+    serializer_class = DestinatarioNotificacionSerializer
+    queryset = DestinatarioNotificacion.objects.all()
 
 
 @extend_schema(summary="Listar y actualizar parámetros del sistema")
@@ -50,3 +116,49 @@ class ParametroSistemaListView(generics.ListAPIView):
     def get_queryset(self):
         return ParametroSistema.objects.all().order_by('clave')
 
+
+# Vistas de Administración para el Panel Admin del Frontend:
+@extend_schema(summary="Admin: Listar y crear empresas")
+class AdminEmpresasListView(generics.ListCreateAPIView):
+    permission_classes = [IsAuthenticated]
+    serializer_class = EmpresaSerializer
+    pagination_class = None
+
+    def get_queryset(self):
+        return Empresa.objects.all().order_by('nombre')
+
+
+@extend_schema(summary="Admin: Detalle y modificación de empresa por RUT o ID")
+class AdminEmpresaDetailView(generics.RetrieveUpdateDestroyAPIView):
+    permission_classes = [IsAuthenticated]
+    serializer_class = EmpresaSerializer
+    queryset = Empresa.objects.all()
+
+    def get_object(self):
+        lookup = self.kwargs.get('pk')
+        if str(lookup).isdigit():
+            return generics.get_object_or_404(Empresa, pk=int(lookup))
+        return generics.get_object_or_404(Empresa, rut__iexact=lookup)
+
+
+@extend_schema(summary="Admin: Listar y crear usuarios")
+class AdminUsuariosListView(generics.ListCreateAPIView):
+    permission_classes = [IsAuthenticated]
+    serializer_class = UsuarioSerializer
+    pagination_class = None
+
+    def get_queryset(self):
+        return Usuario.objects.all().order_by('nombre')
+
+    def perform_create(self, serializer):
+        user = serializer.save()
+        password = self.request.data.get('password', 'password123')
+        user.set_password(password)
+        user.save()
+
+
+@extend_schema(summary="Admin: Detalle, modificación y eliminación de usuario")
+class AdminUsuarioDetailView(generics.RetrieveUpdateDestroyAPIView):
+    permission_classes = [IsAuthenticated]
+    serializer_class = UsuarioSerializer
+    queryset = Usuario.objects.all()

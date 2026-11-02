@@ -97,12 +97,18 @@ class OrdenCompraListCreateView(generics.ListCreateAPIView):
     serializer_class = OrdenCompraSerializer
     pagination_class = None
 
+    def get_contrato(self):
+        identificador = self.kwargs.get('contrato_id') or self.kwargs.get('identificador')
+        if str(identificador).isdigit():
+            return get_object_or_404(Contrato, pk=int(identificador))
+        return get_object_or_404(Contrato, codigo__iexact=identificador)
+
     def get_queryset(self):
-        contrato_id = self.kwargs.get('contrato_id')
-        return OrdenCompra.objects.filter(contrato_id=contrato_id).order_by('-fecha')
+        contrato = self.get_contrato()
+        return OrdenCompra.objects.filter(contrato=contrato).order_by('-fecha')
 
     def perform_create(self, serializer):
-        contrato = get_object_or_404(Contrato, pk=self.kwargs.get('contrato_id'))
+        contrato = self.get_contrato()
         serializer.save(contrato=contrato)
 
 

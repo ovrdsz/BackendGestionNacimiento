@@ -12,6 +12,7 @@ class EmpresaResumenSerializer(serializers.Serializer):
 class UsuarioSerializer(serializers.ModelSerializer):
     correo = serializers.EmailField(source='email', read_only=True)
     rol_frontend = serializers.SerializerMethodField()
+    cargo = serializers.SerializerMethodField()
     empresa = serializers.SerializerMethodField()
 
     class Meta:
@@ -23,9 +24,11 @@ class UsuarioSerializer(serializers.ModelSerializer):
             'rut',
             'rol',
             'rol_frontend',
+            'cargo',
             'puede_dar_conformidad',
             'puede_reabrir',
             'empresa',
+            'is_active',
         ]
 
     @extend_schema_field(serializers.ChoiceField(choices=['MUNICIPAL', 'EMPRESA']))
@@ -33,6 +36,16 @@ class UsuarioSerializer(serializers.ModelSerializer):
         if obj.rol == RolUsuario.SUPERVISOR_EMPRESA:
             return 'EMPRESA'
         return 'MUNICIPAL'
+
+    @extend_schema_field(serializers.CharField(allow_null=True))
+    def get_cargo(self, obj):
+        if obj.rol == RolUsuario.ADMINISTRADOR:
+            return 'ADMINISTRADOR'
+        elif obj.rol == RolUsuario.DIRECTOR:
+            return 'DIRECTOR'
+        elif obj.rol == RolUsuario.USUARIO_MUNICIPAL:
+            return 'INSPECTOR'
+        return None
 
     @extend_schema_field(EmpresaResumenSerializer)
     def get_empresa(self, obj):

@@ -2,6 +2,7 @@ services:
   web:
     build:
       context: .
+    container_name: muni-backend
     env_file:
       - .env
     environment:
@@ -14,6 +15,9 @@ services:
     depends_on:
       db:
         condition: service_healthy
+    networks:
+      - red-muni
+      - default
     labels:
       ofelia.enabled: "true"
       ofelia.job-exec.revisar_vencimientos.schedule: "0 35 17 * * *"
@@ -50,3 +54,7 @@ services:
 
 volumes:
   postgres_data:
+
+networks:
+  red-muni:
+    name: red-muni

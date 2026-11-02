@@ -59,6 +59,22 @@ class Feriado(models.Model):
         return f"{self.fecha} - {self.descripcion or 'Feriado'}"
 
 
+class DestinatarioNotificacion(models.Model):
+    nombre = models.CharField(max_length=150, verbose_name="Nombre")
+    correo = models.EmailField(unique=True, verbose_name="Correo electrónico")
+    activo = models.BooleanField(default=True, verbose_name="Activo")
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name="Fecha de creación")
+
+    class Meta:
+        db_table = "destinatarios_notificacion"
+        verbose_name = "Destinatario de Notificación"
+        verbose_name_plural = "Destinatarios de Notificación"
+        ordering = ["nombre"]
+
+    def __str__(self):
+        return f"{self.nombre} <{self.correo}>"
+
+
 class ParametroSistema(models.Model):
     clave = models.CharField(max_length=80, primary_key=True, verbose_name="Clave")
     valor = models.TextField(verbose_name="Valor")
@@ -72,4 +88,3 @@ class ParametroSistema(models.Model):
 
     def __str__(self):
         return f"{self.clave} = {self.valor[:30]}"
-

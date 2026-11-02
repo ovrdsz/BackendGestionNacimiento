@@ -107,3 +107,24 @@ class NotificacionAdmin(admin.ModelAdmin):
     search_fields = ['usuario__email', 'ticket__codigo', 'texto']
     readonly_fields = ['created_at']
 
+
+
+from .models import BorradorTicket, FotoBorrador, AdjuntoBorrador
+
+
+class FotoBorradorInline(admin.TabularInline):
+    model = FotoBorrador
+    extra = 0
+
+
+class AdjuntoBorradorInline(admin.TabularInline):
+    model = AdjuntoBorrador
+    extra = 0
+
+
+@admin.register(BorradorTicket)
+class BorradorTicketAdmin(admin.ModelAdmin):
+    list_display = ['id', 'usuario', 'version', 'updated_at', 'created_at']
+    search_fields = ['usuario__email', 'usuario__nombre']
+    readonly_fields = ['id', 'created_at', 'updated_at']
+    inlines = [FotoBorradorInline, AdjuntoBorradorInline]

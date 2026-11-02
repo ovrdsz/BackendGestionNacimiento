@@ -302,3 +302,28 @@ class NotificacionSerializer(serializers.ModelSerializer):
 
 class MarcarNotificacionesRequestSerializer(serializers.Serializer):
   ids = serializers.ListField(child=serializers.IntegerField(), required=False)
+
+
+from .models import BorradorTicket, FotoBorrador, AdjuntoBorrador
+
+
+class FotoBorradorSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = FotoBorrador
+        fields = ['id', 'nombre_original', 'tamano', 'orden', 'archivo']
+
+
+class AdjuntoBorradorSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = AdjuntoBorrador
+        fields = ['id', 'nombre_original', 'tamano', 'tipo', 'orden', 'archivo']
+
+
+class BorradorSerializer(serializers.ModelSerializer):
+    fotos = FotoBorradorSerializer(many=True, read_only=True)
+    adjuntos = AdjuntoBorradorSerializer(many=True, read_only=True)
+    fecha_actualizacion = serializers.DateTimeField(source='updated_at', read_only=True)
+
+    class Meta:
+        model = BorradorTicket
+        fields = ['id', 'datos', 'version', 'fecha_actualizacion', 'fotos', 'adjuntos']

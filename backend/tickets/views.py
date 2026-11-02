@@ -296,7 +296,9 @@ class TicketListCreateView(APIView):
             fecha_obs = hoy_en_chile()
 
         # 7. Archivos adjuntos
-        archivos = request.FILES.getlist('fotos') or request.FILES.getlist('archivos')
+        fotos_list = request.FILES.getlist('fotos')
+        adjuntos_list = request.FILES.getlist('adjuntos')
+        archivos = (fotos_list + adjuntos_list) if (fotos_list or adjuntos_list) else request.FILES.getlist('archivos')
 
         ticket = crear_ticket_servicio(
             creador=user,
@@ -365,7 +367,9 @@ class TicketActuacionesView(APIView):
             tipo = 'RESPUESTA' if user.rol == RolUsuario.SUPERVISOR_EMPRESA else 'COMENTARIO'
 
         texto = request.data.get('texto', '').strip()
-        archivos = request.FILES.getlist('fotos') or request.FILES.getlist('archivos')
+        fotos_list = request.FILES.getlist('fotos')
+        adjuntos_list = request.FILES.getlist('adjuntos')
+        archivos = (fotos_list + adjuntos_list) if (fotos_list or adjuntos_list) else request.FILES.getlist('archivos')
 
         if not texto and not archivos:
             return Response(
@@ -593,3 +597,147 @@ class MarcarNotificacionesLeidasView(APIView):
 
         qs.update(leida=True)
         return Response({"ok": True}, status=status.HTTP_200_OK)
+
+
+from .models import BorradorTicket, FotoBorrador, AdjuntoBorrador
+from .serializers import BorradorSerializer, FotoBorradorSerializer, AdjuntoBorradorSerializer
+
+
+class ReporteTicketsView(APIView):
+    permission_classes = [IsAuthenticated]
+    pagination_class = StandardResultsPagination
+
+    def get(self, request):
+        user = request.user
+        queryset = (
+            Ticket.objects.select_related(
+                'empresa', 'area', 'supervisor', 'contrato', 'prioridad', 'creado_por'
+            )
+            .prefetch_related('adjuntos', 'actuaciones')
+            .filter(es_borrador=False)
+            .order_by('-fecha_creacion')
+        )
+
+        if user.rol == RolUsuario.SUPERVISOR_EMPRESA and user.empresa_asignada:
+            queryset = queryset.filter(empresa=user.empresa_asignada)
+
+        alcance = request.query_params.get('alcance', 'resumen')
+        serializer_class = TicketDetailSerializer if alcance == 'detalle' else TicketListSerializer
+
+        paginator = StandardResultsPagination()
+        paginated_qs = paginator.paginate_queryset(queryset, request)
+        serializer = serializer_class(paginated_qs, many=True, context={'request': request})
+        return paginator.get_paginated_response(serializer.data)
+
+
+class BorradorListCreateView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        borradores = BorradorTicket.objects.filter(usuario=request.user).order_by('-updated_at')
+        serializer = BorradorSerializer(borradores, many=True, context={'request': request})
+        return Response(serializer.data)
+
+    def post(self, request):
+        datos = request.data.get('datos', {})
+        borrador = BorradorTicket.objects.create(
+            usuario=request.user,
+            datos=datos,
+            version=1,
+        )
+        serializer = BorradorSerializer(borrador, context={'request': request})
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+
+class BorradorDetailView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get_object(self, pk, user):
+        return get_object_or_404(BorradorTicket, pk=pk, usuario=user)
+
+    def get(self, request, pk):
+        borrador = self.get_object(pk, request.user)
+        serializer = BorradorSerializer(borrador, context={'request': request})
+        return Response(serializer.data)
+
+    def patch(self, request, pk):
+        borrador = self.get_object(pk, request.user)
+        version_cliente = request.data.get('version', borrador.version)
+        forzar = request.data.get('forzar', False)
+
+        if not forzar and version_cliente != borrador.version:
+            serializer = BorradorSerializer(borrador, context={'request': request})
+            return Response(
+                {
+                    "detail": "Conflicto de concurrencia al actualizar el borrador.",
+                    "borrador": serializer.data,
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        if 'datos' in request.data:
+            borrador.datos = request.data['datos']
+        borrador.version += 1
+        borrador.save()
+        serializer = BorradorSerializer(borrador, context={'request': request})
+        return Response(serializer.data)
+
+    def delete(self, request, pk):
+        borrador = self.get_object(pk, request.user)
+        borrador.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class BorradorFotoView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        borrador = get_object_or_404(BorradorTicket, pk=pk, usuario=request.user)
+        archivo = request.FILES.get('archivo')
+        if not archivo:
+            return Response({"detail": "Archivo requerido"}, status=status.HTTP_400_BAD_REQUEST)
+
+        orden = borrador.fotos.count() + 1
+        foto = FotoBorrador.objects.create(
+            borrador=borrador,
+            nombre_original=archivo.name,
+            tamano=archivo.size,
+            orden=orden,
+            archivo=archivo,
+        )
+        serializer = FotoBorradorSerializer(foto, context={'request': request})
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+    def delete(self, request, pk, archivo_id):
+        borrador = get_object_or_404(BorradorTicket, pk=pk, usuario=request.user)
+        foto = get_object_or_404(FotoBorrador, pk=archivo_id, borrador=borrador)
+        foto.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class BorradorAdjuntoView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        borrador = get_object_or_404(BorradorTicket, pk=pk, usuario=request.user)
+        archivo = request.FILES.get('archivo')
+        if not archivo:
+            return Response({"detail": "Archivo requerido"}, status=status.HTTP_400_BAD_REQUEST)
+
+        orden = borrador.adjuntos.count() + 1
+        adjunto = AdjuntoBorrador.objects.create(
+            borrador=borrador,
+            nombre_original=archivo.name,
+            tamano=archivo.size,
+            tipo=archivo.content_type if hasattr(archivo, 'content_type') else 'application/octet-stream',
+            orden=orden,
+            archivo=archivo,
+        )
+        serializer = AdjuntoBorradorSerializer(adjunto, context={'request': request})
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+    def delete(self, request, pk, archivo_id):
+        borrador = get_object_or_404(BorradorTicket, pk=pk, usuario=request.user)
+        adjunto = get_object_or_404(AdjuntoBorrador, pk=archivo_id, borrador=borrador)
+        adjunto.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)

@@ -16,6 +16,6 @@ urlpatterns = [
     path('contratos/', ContratoListCreateView.as_view(), name='contrato-list-create'),
     path('contratos/<str:identificador>/', ContratoDetailView.as_view(), name='contrato-detail'),
     path('contratos/<int:contrato_id>/ordenes-compra/', OrdenCompraListCreateView.as_view(), name='orden-compra-list-create'),
+    path('contratos/<str:identificador>/ordenes-compra/', OrdenCompraListCreateView.as_view(), name='orden-compra-list-create-by-identificador'),
     path('contratos/<int:contrato_id>/ordenes-compra/<int:pk>/', OrdenCompraDetailView.as_view(), name='orden-compra-detail'),
 ]
-

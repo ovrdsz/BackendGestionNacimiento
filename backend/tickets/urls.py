@@ -11,6 +11,11 @@ from .views import (
     ConsultaPublicaTicketView,
     NotificacionesListView,
     MarcarNotificacionesLeidasView,
+    ReporteTicketsView,
+    BorradorListCreateView,
+    BorradorDetailView,
+    BorradorFotoView,
+    BorradorAdjuntoView,
 )
 from .dashboard_views import (
     DashboardView,
@@ -19,8 +24,10 @@ from .dashboard_views import (
 )
 
 urlpatterns = [
-    # Dashboard y Reportes
+    # Dashboard y Resumen
     path('dashboard/', DashboardView.as_view(), name='dashboard'),
+    path('tickets/resumen/', DashboardView.as_view(), name='tickets-resumen'),
+    path('tickets/reporte/', ReporteTicketsView.as_view(), name='tickets-reporte'),
     path('reportes/tickets.pdf', ReporteTicketsPDFView.as_view(), name='reporte-tickets-pdf'),
     path('reports/tickets.pdf', ReporteTicketsPDFView.as_view(), name='reports-tickets-pdf-alias'),
     path('tickets/<str:codigo>/timeline.pdf', TicketTimelinePDFView.as_view(), name='ticket-timeline-pdf'),
@@ -34,6 +41,14 @@ urlpatterns = [
     # Notificaciones del Usuario
     path('notificaciones/', NotificacionesListView.as_view(), name='notificaciones-list'),
     path('notificaciones/marcar-leidas/', MarcarNotificacionesLeidasView.as_view(), name='notificaciones-marcar-leidas'),
+
+    # Borradores de Tickets
+    path('borradores/', BorradorListCreateView.as_view(), name='borradores-list-create'),
+    path('borradores/<uuid:pk>/', BorradorDetailView.as_view(), name='borradores-detail'),
+    path('borradores/<uuid:pk>/fotos/', BorradorFotoView.as_view(), name='borradores-fotos'),
+    path('borradores/<uuid:pk>/fotos/<int:archivo_id>/', BorradorFotoView.as_view(), name='borradores-fotos-delete'),
+    path('borradores/<uuid:pk>/adjuntos/', BorradorAdjuntoView.as_view(), name='borradores-adjuntos'),
+    path('borradores/<uuid:pk>/adjuntos/<int:archivo_id>/', BorradorAdjuntoView.as_view(), name='borradores-adjuntos-delete'),
 
     # Tickets y Actuaciones
     path('tickets/', TicketListCreateView.as_view(), name='ticket-list-create'),

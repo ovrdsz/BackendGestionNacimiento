@@ -140,10 +140,34 @@ class DashboardView(APIView):
 
         actividad_data = ActuacionRecienteSerializer(act_qs, many=True, context={'request': request}).data
 
+        # Métricas de tiempo de respuesta y cierre (ResumenDTO)
+        cerrados = queryset_periodo.filter(fecha_cierre__isnull=False)
+        dias_cierre = [(t.fecha_cierre.date() - t.fecha_creacion.date()).days for t in cerrados if t.fecha_cierre and t.fecha_creacion]
+        promedio_cierre = round(sum(dias_cierre) / len(dias_cierre), 1) if dias_cierre else None
+
+        respondidos_count = (
+            conteo_estados.get(EstadoTicket.RESPONDIDO, 0)
+            + conteo_estados.get(EstadoTicket.SUBSANADO_CONFORME, 0)
+            + conteo_estados.get(EstadoTicket.CERRADO, 0)
+        )
+
+        subsanados = queryset_periodo.filter(fecha_subsanado__isnull=False)
+        dias_resp = [(t.fecha_subsanado.date() - t.fecha_creacion.date()).days for t in subsanados if t.fecha_subsanado and t.fecha_creacion]
+        promedio_resp = round(sum(dias_resp) / len(dias_resp), 1) if dias_resp else None
+
         return Response({
             "total": total_periodo,
             "periodo_dias": dias_periodo,
             "por_estado": conteo_estados,
+            "respondidos": respondidos_count,
+            "tiempo_respuesta": {
+                "promedio_dias": promedio_resp,
+                "muestra": len(dias_resp),
+            },
+            "tiempo_cierre": {
+                "promedio_dias": promedio_cierre,
+                "muestra": len(dias_cierre),
+            },
             "segmentos": segmentos,
             "proximos_vencer": proximos_vencer,
             "actividad_reciente": actividad_data,

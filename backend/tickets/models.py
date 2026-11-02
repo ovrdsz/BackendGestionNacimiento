@@ -1,3 +1,4 @@
+import uuid
 from django.conf import settings
 from django.db import models
 from django.utils import timezone
@@ -426,3 +427,63 @@ class Notificacion(models.Model):
     def __str__(self):
         return f"Notificación para {self.usuario.email} ({self.ticket.codigo})"
 
+
+
+class BorradorTicket(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    usuario = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='borradores_tickets',
+        verbose_name='Usuario creador',
+    )
+    datos = models.JSONField(default=dict, verbose_name='Datos del formulario')
+    version = models.PositiveIntegerField(default=1, verbose_name='Versión de concurrencia')
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name='Fecha de creación')
+    updated_at = models.DateTimeField(auto_now=True, verbose_name='Última actualización')
+
+    class Meta:
+        db_table = 'ticket_borradores'
+        verbose_name = 'Borrador de Ticket'
+        verbose_name_plural = 'Borradores de Tickets'
+        ordering = ['-updated_at']
+
+    def __str__(self):
+        return f"Borrador {self.id} (v{self.version}) - {self.usuario.email}"
+
+
+class FotoBorrador(models.Model):
+    borrador = models.ForeignKey(
+        BorradorTicket,
+        on_delete=models.CASCADE,
+        related_name='fotos',
+        verbose_name='Borrador',
+    )
+    nombre_original = models.CharField(max_length=255, verbose_name='Nombre original')
+    tamano = models.BigIntegerField(default=0, verbose_name='Tamaño')
+    orden = models.PositiveIntegerField(default=0, verbose_name='Orden')
+    archivo = models.FileField(upload_to='borradores/%Y/%m/', verbose_name='Archivo')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'ticket_borrador_fotos'
+        ordering = ['orden', 'id']
+
+
+class AdjuntoBorrador(models.Model):
+    borrador = models.ForeignKey(
+        BorradorTicket,
+        on_delete=models.CASCADE,
+        related_name='adjuntos',
+        verbose_name='Borrador',
+    )
+    nombre_original = models.CharField(max_length=255, verbose_name='Nombre original')
+    tamano = models.BigIntegerField(default=0, verbose_name='Tamaño')
+    tipo = models.CharField(max_length=100, default='application/octet-stream', verbose_name='Tipo MIME')
+    orden = models.PositiveIntegerField(default=0, verbose_name='Orden')
+    archivo = models.FileField(upload_to='borradores/%Y/%m/', verbose_name='Archivo')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'ticket_borrador_adjuntos'
+        ordering = ['orden', 'id']
