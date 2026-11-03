@@ -5,6 +5,7 @@ from django.db.models import Prefetch
 
 from configuracion.models import Area, Prioridad
 from contratos.models import Empresa, Supervisor, Contrato
+from contratos.serializers import ContratoDetailSerializer
 from usuarios.models import Usuario, RolUsuario
 from .models import (
     Ticket,
@@ -30,9 +31,8 @@ class FotoTicketSerializer(serializers.ModelSerializer):
   def get_archivo(self, obj) -> str:
     if not obj.archivo:
       return ''
-    request = self.context.get('request')
-    if request:
-      return request.build_absolute_uri(obj.archivo.url)
+    # Ruta relativa: el navegador la resuelve contra el frontend, que proxya
+    # /media. Una URL absoluta expondría el host interno (ej. muni-backend).
     return obj.archivo.url
 
 
@@ -207,11 +207,21 @@ class TicketListSerializer(serializers.ModelSerializer):
 
 
 class TicketDetailSerializer(TicketListSerializer):
+  contrato_detalle = serializers.SerializerMethodField()
   fotos = serializers.SerializerMethodField()
   actuaciones = serializers.SerializerMethodField()
 
   class Meta(TicketListSerializer.Meta):
-    fields = TicketListSerializer.Meta.fields + ['fotos', 'actuaciones']
+    fields = TicketListSerializer.Meta.fields + [
+        'contrato_detalle',
+        'fotos',
+        'actuaciones',
+    ]
+
+  def get_contrato_detalle(self, obj):
+    if not obj.contrato:
+      return None
+    return ContratoDetailSerializer(obj.contrato).data
 
   def get_fotos(self, obj):
     # Fotografías del ticket

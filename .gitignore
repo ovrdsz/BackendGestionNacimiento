@@ -149,6 +149,8 @@ activemq-data/
 
 # Environments
 .env
+.env.*
+!.env.example
 .envrc
 .venv
 env/
@@ -223,6 +225,9 @@ backend/media/
 
 # Docker Compose local overrides
 docker-compose.override.yml
+
+# Instrucciones locales para agentes de IA
+AGENTS.md
 
 # Editor and operating system files
 .DS_Store

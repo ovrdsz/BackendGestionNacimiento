@@ -9,7 +9,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from configuracion.models import Area, Prioridad, Feriado
 from contratos.models import Empresa, Supervisor, Contrato
 from usuarios.models import Usuario, RolUsuario
-from .models import Ticket, TicketActuacion, EstadoTicket, TipoActuacion
+from .models import Ticket, TicketActuacion, TicketAdjunto, EstadoTicket, TipoActuacion
 from .servicios import (
     calcular_fecha_vencimiento,
     calcular_dias_restantes,
@@ -297,6 +297,33 @@ class APITicketsTestCase(TestCase):
         self.assertEqual(response.data['codigo'], self.ticket.codigo)
         self.assertEqual(len(response.data['actuaciones']), 1)
 
+    def test_detalle_ticket_incluye_detalle_del_contrato(self):
+        self.client.force_authenticate(user=self.admin)
+        response = self.client.get(f'/api/tickets/{self.ticket.codigo}/')
+        contrato = response.data['contrato_detalle']
+        self.assertEqual(contrato['codigo'], 'CT-2024-018')
+        self.assertEqual(contrato['empresa_nombre'], 'Constructora Los Andes SpA')
+        self.assertEqual(contrato['ordenes_compra'], [])
+
+        self.ticket.contrato = None
+        self.ticket.save(update_fields=['contrato'])
+        response = self.client.get(f'/api/tickets/{self.ticket.codigo}/')
+        self.assertIsNone(response.data['contrato_detalle'])
+
+    def test_detalle_ticket_devuelve_fotos_con_ruta_relativa(self):
+        TicketAdjunto.objects.create(
+            ticket=self.ticket,
+            subido_por=self.admin,
+            nombre_archivo="foto.jpg",
+            archivo=SimpleUploadedFile(
+                "foto.jpg", b"contenido", content_type="image/jpeg"
+            ),
+        )
+        self.client.force_authenticate(user=self.admin)
+        response = self.client.get(f'/api/tickets/{self.ticket.codigo}/')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertTrue(response.data['fotos'][0]['archivo'].startswith('/media/'))
+
     def test_crear_ticket_endpoint(self):
         self.client.force_authenticate(user=self.admin)
         payload = {
@@ -314,6 +341,27 @@ class APITicketsTestCase(TestCase):
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.assertEqual(response.data['codigo'], 'FIS-2026-0002')
         self.assertEqual(response.data['estado'], EstadoTicket.ABIERTO)
+
+    def test_crear_ticket_rechaza_empresa_inactiva(self):
+        self.empresa.activo = False
+        self.empresa.save(update_fields=["activo"])
+        self.client.force_authenticate(user=self.admin)
+        payload = {
+            "empresa_rut": "76.123.456-7",
+            "supervisor_rut": "9.876.543-2",
+            "contrato": "CT-2024-018",
+            "area": "Obras Municipales",
+            "prioridad": "NORMAL",
+            "fecha_observacion": "2026-10-06",
+            "descripcion": "Empresa inactiva",
+            "direccion": "Av. Principal 456",
+            "sector": "Villa Alegre",
+        }
+
+        response = self.client.post('/api/tickets/', payload)
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.data["empresa_rut"], "La empresa está inactiva.")
 
     def test_actuaciones_respuesta_supervisor(self):
         self.client.force_authenticate(user=self.usuario_sup)

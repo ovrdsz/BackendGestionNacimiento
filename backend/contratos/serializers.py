@@ -1,3 +1,4 @@
+from django.utils import timezone
 from rest_framework import serializers
 from .models import Empresa, Supervisor, Contrato, OrdenCompra, EstadoOrdenCompra
 
@@ -63,8 +64,13 @@ class OrdenCompraSerializer(serializers.ModelSerializer):
 
 class ContratoListSerializer(serializers.ModelSerializer):
     empresa_nombre = serializers.CharField(source='empresa.nombre', read_only=True)
-    empresa_rut = serializers.CharField(source='empresa.rut', read_only=True)
+    empresa_rut = serializers.SlugRelatedField(
+        slug_field='rut',
+        queryset=Empresa.objects.all(),
+        source='empresa',
+    )
     total_ordenes_compra = serializers.IntegerField(source='ordenes_compra.count', read_only=True)
+    vigente = serializers.SerializerMethodField()
 
     class Meta:
         model = Contrato
@@ -79,9 +85,14 @@ class ContratoListSerializer(serializers.ModelSerializer):
             'fecha_termino',
             'dias_respuesta_ticket',
             'activo',
+            'vigente',
             'total_ordenes_compra',
             'created_at',
         ]
+
+    def get_vigente(self, obj) -> bool:
+        hoy = timezone.localdate()
+        return obj.activo and obj.fecha_inicio <= hoy <= obj.fecha_termino
 
 
 class ContratoDetailSerializer(ContratoListSerializer):

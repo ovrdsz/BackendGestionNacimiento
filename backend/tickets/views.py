@@ -235,6 +235,9 @@ class TicketListCreateView(APIView):
         if not empresa:
             return Response({"empresa_rut": "Empresa no encontrada o no válida."}, status=status.HTTP_400_BAD_REQUEST)
 
+        if not empresa.activo:
+            return Response({"empresa_rut": "La empresa está inactiva."}, status=status.HTTP_400_BAD_REQUEST)
+
         # 2. Resolver Supervisor
         supervisor = None
         if val.get('supervisor_id'):
