@@ -401,6 +401,44 @@ class APITicketsTestCase(TestCase):
         self.assertIn("segmentos", response.data)
         self.assertIn("proximos_vencer", response.data)
 
+    def test_resumen_supervisor_solo_incluye_actividad_de_su_empresa(self):
+        otra_empresa = Empresa.objects.create(
+            rut="77.777.777-7",
+            nombre="Otra Constructora SpA",
+            email_contacto="contacto@otra.cl",
+        )
+        otro_contrato = Contrato.objects.create(
+            codigo="CT-2024-099",
+            nombre="Otra obra",
+            empresa=otra_empresa,
+            fecha_inicio=date(2026, 1, 1),
+            fecha_termino=date(2026, 12, 31),
+            dias_respuesta_ticket=5,
+        )
+        crear_ticket_servicio(
+            creador=self.admin,
+            empresa=otra_empresa,
+            area=self.area,
+            supervisor=self.supervisor,
+            prioridad=self.prioridad,
+            contrato=otro_contrato,
+            descripcion="Observación de otra empresa",
+            fecha_observacion=date(2026, 10, 6),
+            direccion="Calle Otra 456",
+            sector="Centro",
+        )
+
+        self.client.force_authenticate(user=self.usuario_sup)
+        response = self.client.get('/api/tickets/resumen/')
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        codigos = [
+            actuacion['ticket']['codigo']
+            for actuacion in response.data['actividad_reciente']
+        ]
+        self.assertTrue(codigos)
+        self.assertEqual(set(codigos), {self.ticket.codigo})
+
     def test_reporte_tickets_pdf(self):
         self.client.force_authenticate(user=self.admin)
         response = self.client.get('/api/reportes/tickets.pdf')

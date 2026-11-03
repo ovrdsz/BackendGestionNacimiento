@@ -131,12 +131,12 @@ class DashboardView(APIView):
             })
 
         # Actividad reciente
-        act_qs = (
-            TicketActuacion.objects.select_related('ticket', 'usuario', 'ticket__empresa')
-            .order_by('-created_at')[:5]
-        )
+        act_qs = TicketActuacion.objects.select_related(
+            'ticket', 'usuario', 'ticket__empresa'
+        ).order_by('-created_at')
         if user.rol == RolUsuario.SUPERVISOR_EMPRESA and user.empresa_asignada:
             act_qs = act_qs.filter(ticket__empresa=user.empresa_asignada)
+        act_qs = act_qs[:5]
 
         actividad_data = ActuacionRecienteSerializer(act_qs, many=True, context={'request': request}).data
 
