@@ -25,6 +25,7 @@ class DashboardView(APIView):
         parameters=[
             OpenApiParameter('period', OpenApiTypes.STR, description='Periodo en días (30, 90, 365)'),
             OpenApiParameter('empresa', OpenApiTypes.STR, description='Filtro por RUT o nombre de empresa'),
+            OpenApiParameter('contrato', OpenApiTypes.STR, description='Filtro por código o ID de contrato'),
             OpenApiParameter('area', OpenApiTypes.STR, description='Filtro por área municipal'),
             OpenApiParameter('estado', OpenApiTypes.STR, description='Filtro por estado'),
         ],
@@ -71,6 +72,14 @@ class DashboardView(APIView):
                 Q(empresa__rut__iexact=empresa_param)
                 | Q(empresa__nombre__icontains=empresa_param)
                 | Q(empresa_id=int(empresa_param) if empresa_param.isdigit() else -1)
+            )
+
+        contrato_param = request.query_params.get('contrato') or request.query_params.get('contract_id')
+        if contrato_param:
+            queryset_periodo = queryset_periodo.filter(
+                Q(contrato__codigo__iexact=contrato_param)
+                | Q(contrato__nombre__icontains=contrato_param)
+                | Q(contrato_id=int(contrato_param) if contrato_param.isdigit() else -1)
             )
 
         area_param = request.query_params.get('area') or request.query_params.get('area_id')

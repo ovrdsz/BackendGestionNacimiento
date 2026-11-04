@@ -78,6 +78,7 @@ class TicketListCreateView(APIView):
             OpenApiParameter('empresa', OpenApiTypes.STR, description='RUT o nombre de la empresa'),
             OpenApiParameter('area', OpenApiTypes.STR, description='Nombre del área municipal'),
             OpenApiParameter('supervisor', OpenApiTypes.STR, description='RUT o nombre del supervisor'),
+            OpenApiParameter('contrato', OpenApiTypes.STR, description='Código o ID del contrato vinculado'),
             OpenApiParameter('creador', OpenApiTypes.STR, description='RUT o nombre del usuario creador'),
             OpenApiParameter('estado', OpenApiTypes.STR, description='Estado del ticket (ej: ABIERTO, RESPONDIDO)'),
             OpenApiParameter('prioridad', OpenApiTypes.STR, description='Prioridad (ej: NORMAL, URGENTE)'),
@@ -149,6 +150,14 @@ class TicketListCreateView(APIView):
                 Q(supervisor__usuario__rut__iexact=supervisor_param)
                 | Q(supervisor__usuario__nombre__icontains=supervisor_param)
                 | Q(supervisor_id=int(supervisor_param) if supervisor_param.isdigit() else -1)
+            )
+
+        contrato_param = request.query_params.get('contrato') or request.query_params.get('contract_id')
+        if contrato_param:
+            queryset = queryset.filter(
+                Q(contrato__codigo__iexact=contrato_param)
+                | Q(contrato__nombre__icontains=contrato_param)
+                | Q(contrato_id=int(contrato_param) if contrato_param.isdigit() else -1)
             )
 
         creador_param = request.query_params.get('creador') or request.query_params.get('creator_id')
@@ -655,6 +664,14 @@ class ReporteTicketsView(APIView):
             queryset = queryset.filter(
                 Q(supervisor__usuario__rut__iexact=supervisor)
                 | Q(supervisor__usuario__nombre__icontains=supervisor)
+            )
+
+        contrato = request.query_params.get('contrato')
+        if contrato:
+            queryset = queryset.filter(
+                Q(contrato__codigo__iexact=contrato)
+                | Q(contrato__nombre__icontains=contrato)
+                | Q(contrato_id=int(contrato) if contrato.isdigit() else -1)
             )
 
         fecha_desde = request.query_params.get('fecha_desde')

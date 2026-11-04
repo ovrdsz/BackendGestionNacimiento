@@ -299,6 +299,38 @@ class APITicketsTestCase(TestCase):
         self.assertEqual(primer_ticket['codigo'], self.ticket.codigo)
         self.assertEqual(primer_ticket['empresa']['nombre'], "Constructora Los Andes SpA")
 
+    def test_listar_tickets_filtrado_por_contrato(self):
+        self.client.force_authenticate(user=self.admin)
+        otro_contrato = Contrato.objects.create(
+            codigo="CT-2025-999",
+            nombre="Otro Contrato Distinto",
+            empresa=self.empresa,
+            fecha_inicio=date(2025, 1, 1),
+            fecha_termino=date(2025, 12, 31),
+        )
+        crear_ticket_servicio(
+            creador=self.admin,
+            empresa=self.empresa,
+            area=self.area,
+            supervisor=self.supervisor,
+            prioridad=self.prioridad,
+            contrato=otro_contrato,
+            descripcion="Incidencia en otro contrato",
+            fecha_observacion=date(2026, 10, 6),
+        )
+
+        # Filtrar por el primer contrato: solo debe retornar el primer ticket
+        response = self.client.get(f'/api/tickets/?contrato={self.contrato.codigo}')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data['count'], 1)
+        self.assertEqual(response.data['results'][0]['codigo'], self.ticket.codigo)
+
+        # Filtrar por el segundo contrato: solo debe retornar el segundo ticket
+        response_otro = self.client.get(f'/api/tickets/?contrato={otro_contrato.codigo}')
+        self.assertEqual(response_otro.status_code, status.HTTP_200_OK)
+        self.assertEqual(response_otro.data['count'], 1)
+        self.assertEqual(response_otro.data['results'][0]['contrato'], otro_contrato.codigo)
+
     def test_detalle_ticket_por_codigo(self):
         self.client.force_authenticate(user=self.admin)
         response = self.client.get(f'/api/tickets/{self.ticket.codigo}/')
