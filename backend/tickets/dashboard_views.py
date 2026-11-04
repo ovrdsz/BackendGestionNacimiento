@@ -49,10 +49,9 @@ class DashboardView(APIView):
 
         # Regla por rol
         if user.rol == RolUsuario.SUPERVISOR_EMPRESA:
-            if user.empresa_asignada:
-                queryset = queryset.filter(empresa=user.empresa_asignada)
-            else:
-                queryset = queryset.none()
+            queryset = queryset.filter(
+                Q(supervisor__usuario=user) | Q(contrato__supervisor__usuario=user)
+            ).distinct()
 
         # Filtro de periodo (el frontend envía fechas explícitas)
         fecha_desde = request.query_params.get('fecha_desde')

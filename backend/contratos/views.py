@@ -1,4 +1,6 @@
+from django.db.models import Q
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from rest_framework import generics, status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -64,12 +66,30 @@ class ContratoListCreateView(generics.ListCreateAPIView):
 
     def get_queryset(self):
         user = self.request.user
-        qs = Contrato.objects.select_related('empresa').prefetch_related('ordenes_compra')
-        if user.rol == RolUsuario.SUPERVISOR_EMPRESA and user.empresa_asignada:
-            return qs.filter(empresa=user.empresa_asignada)
+        qs = Contrato.objects.select_related(
+            'empresa', 'supervisor', 'supervisor__usuario'
+        ).prefetch_related('ordenes_compra')
+
+        if user.rol == RolUsuario.SUPERVISOR_EMPRESA:
+            # Los supervisores sólo deben ver los contratos a los cuales están asignados
+            return qs.filter(supervisor__usuario=user).order_by('-fecha_inicio')
+
         empresa_id = self.request.query_params.get('empresa_id')
         if empresa_id:
             qs = qs.filter(empresa_id=empresa_id)
+
+        empresa_rut = self.request.query_params.get('empresa') or self.request.query_params.get('empresa_rut')
+        if empresa_rut:
+            qs = qs.filter(empresa__rut=empresa_rut)
+
+        vigente = self.request.query_params.get('vigente')
+        if vigente is not None:
+            hoy = timezone.localdate()
+            if vigente.lower() in ['true', '1']:
+                qs = qs.filter(activo=True, fecha_inicio__lte=hoy, fecha_termino__gte=hoy)
+            elif vigente.lower() in ['false', '0']:
+                qs = qs.filter(Q(activo=False) | Q(fecha_termino__lt=hoy) | Q(fecha_inicio__gt=hoy))
+
         return qs.order_by('-fecha_inicio')
 
 
@@ -78,17 +98,21 @@ class ContratoDetailView(generics.RetrieveUpdateAPIView):
     permission_classes = [IsAuthenticated]
     serializer_class = ContratoDetailSerializer
 
+    def get_queryset(self):
+        user = self.request.user
+        qs = Contrato.objects.select_related(
+            'empresa', 'supervisor', 'supervisor__usuario'
+        ).prefetch_related('ordenes_compra')
+        if user.rol == RolUsuario.SUPERVISOR_EMPRESA:
+            return qs.filter(supervisor__usuario=user)
+        return qs
+
     def get_object(self):
         identificador = self.kwargs.get('identificador')
+        qs = self.get_queryset()
         if str(identificador).isdigit():
-            return get_object_or_404(
-                Contrato.objects.select_related('empresa').prefetch_related('ordenes_compra'),
-                pk=int(identificador),
-            )
-        return get_object_or_404(
-            Contrato.objects.select_related('empresa').prefetch_related('ordenes_compra'),
-            codigo__iexact=identificador,
-        )
+            return get_object_or_404(qs, pk=int(identificador))
+        return get_object_or_404(qs, codigo__iexact=identificador)
 
 
 @extend_schema(summary="Listar y crear órdenes de compra para un contrato")

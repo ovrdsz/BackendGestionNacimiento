@@ -104,11 +104,11 @@ class TicketListCreateView(APIView):
 
         # Regla de seguridad por rol
         if user.rol == RolUsuario.SUPERVISOR_EMPRESA:
-            # Los contratistas solo ven tickets de su empresa y no ven borradores
-            if user.empresa_asignada:
-                queryset = queryset.filter(empresa=user.empresa_asignada, es_borrador=False)
-            else:
-                queryset = queryset.none()
+            # Los supervisores sólo ven tickets asociados a sus contratos o asignados a ellos
+            queryset = queryset.filter(
+                Q(supervisor__usuario=user) | Q(contrato__supervisor__usuario=user),
+                es_borrador=False,
+            ).distinct()
         else:
             # Usuarios municipales no ven borradores ajenos salvo que sean propios o superusuarios
             if not user.is_staff and user.rol != RolUsuario.ADMINISTRADOR:
@@ -249,26 +249,43 @@ class TicketListCreateView(APIView):
         if not empresa.activo:
             return Response({"empresa_rut": "La empresa está inactiva."}, status=status.HTTP_400_BAD_REQUEST)
 
-        # 2. Resolver Supervisor
-        supervisor = None
-        if val.get('supervisor_id'):
-            supervisor = Supervisor.objects.filter(pk=val['supervisor_id'], empresa=empresa).first()
-        elif val.get('supervisor_rut'):
-            rut_sup = val['supervisor_rut'].replace('.', '').replace('-', '').strip()
-            supervisor = Supervisor.objects.filter(
-                empresa=empresa
-            ).filter(
-                Q(usuario__rut__iexact=val['supervisor_rut']) | Q(usuario__rut__icontains=rut_sup)
-            ).first()
+        # 2. Resolver Contrato vigente de la empresa
+        hoy = hoy_en_chile()
+        contrato_vigente = Contrato.objects.filter(
+            empresa=empresa,
+            activo=True,
+            fecha_inicio__lte=hoy,
+            fecha_termino__gte=hoy,
+        ).first()
+
+        if not contrato_vigente:
+            return Response(
+                {"contrato": "La empresa seleccionada no cuenta con un contrato vigente activo."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        contrato = contrato_vigente
+
+        # 3. Resolver Supervisor (se asigna el supervisor del contrato vigente)
+        supervisor = contrato_vigente.supervisor
+        if not supervisor:
+            if val.get('supervisor_id'):
+                supervisor = Supervisor.objects.filter(pk=val['supervisor_id'], empresa=empresa).first()
+            elif val.get('supervisor_rut'):
+                rut_sup = val['supervisor_rut'].replace('.', '').replace('-', '').strip()
+                supervisor = Supervisor.objects.filter(
+                    empresa=empresa
+                ).filter(
+                    Q(usuario__rut__iexact=val['supervisor_rut']) | Q(usuario__rut__icontains=rut_sup)
+                ).first()
 
         if not supervisor:
-            # Si no se encontró por RUT específico, buscar el primer supervisor activo de la empresa
-            supervisor = Supervisor.objects.filter(empresa=empresa, activo=True).first()
+            return Response(
+                {"supervisor_rut": "El contrato vigente no tiene un supervisor asignado."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
-        if not supervisor:
-            return Response({"supervisor_rut": "No se encontró un supervisor asignado para la empresa seleccionada."}, status=status.HTTP_400_BAD_REQUEST)
-
-        # 3. Resolver Área
+        # 4. Resolver Área
         area = None
         if val.get('area_id'):
             area = Area.objects.filter(pk=val['area_id']).first()
@@ -280,7 +297,7 @@ class TicketListCreateView(APIView):
         if not area:
             area = Area.objects.first()
 
-        # 4. Resolver Prioridad
+        # 5. Resolver Prioridad
         p_str = val['prioridad'].replace('_', ' ').strip()
         prioridad = Prioridad.objects.filter(
             Q(nombre__iexact=val['prioridad']) | Q(nombre__iexact=p_str)
@@ -288,16 +305,6 @@ class TicketListCreateView(APIView):
 
         if not prioridad:
             prioridad = Prioridad.objects.filter(nombre__iexact="Normal").first() or Prioridad.objects.first()
-
-        # 5. Resolver Contrato (opcional)
-        contrato = None
-        if val.get('contrato_id'):
-            contrato = Contrato.objects.filter(pk=val['contrato_id'], empresa=empresa).first()
-        elif val.get('contrato'):
-            contrato = Contrato.objects.filter(
-                Q(codigo__iexact=val['contrato']) | Q(nombre__icontains=val['contrato']),
-                empresa=empresa,
-            ).first()
 
         # 6. Parsear Fecha Observación
         fecha_obs_str = val['fecha_observacion']
@@ -349,8 +356,12 @@ class TicketDetailView(APIView):
 
         # Control de acceso por rol
         if user.rol == RolUsuario.SUPERVISOR_EMPRESA:
-            if not user.empresa_asignada or user.empresa_asignada != ticket.empresa:
-                return Response({"detail": "No tienes acceso a los tickets de otra empresa."}, status=status.HTTP_403_FORBIDDEN)
+            es_su_ticket = (
+                (ticket.supervisor and ticket.supervisor.usuario == user)
+                or (ticket.contrato and ticket.contrato.supervisor and ticket.contrato.supervisor.usuario == user)
+            )
+            if not es_su_ticket:
+                return Response({"detail": "No tienes acceso a este ticket."}, status=status.HTTP_403_FORBIDDEN)
             if ticket.es_borrador:
                 return Response({"detail": "Ticket no encontrado."}, status=status.HTTP_404_NOT_FOUND)
 
@@ -373,7 +384,11 @@ class TicketActuacionesView(APIView):
 
         # Control de acceso empresa
         if user.rol == RolUsuario.SUPERVISOR_EMPRESA:
-            if not user.empresa_asignada or user.empresa_asignada != ticket.empresa:
+            es_su_ticket = (
+                (ticket.supervisor and ticket.supervisor.usuario == user)
+                or (ticket.contrato and ticket.contrato.supervisor and ticket.contrato.supervisor.usuario == user)
+            )
+            if not es_su_ticket:
                 return Response({"detail": "No tienes permiso para interactuar con este ticket."}, status=status.HTTP_403_FORBIDDEN)
 
         tipo = request.data.get('tipo')
@@ -494,10 +509,10 @@ class ActuacionesRecientesListView(APIView):
         )
 
         if user.rol == RolUsuario.SUPERVISOR_EMPRESA:
-            if user.empresa_asignada:
-                queryset = queryset.filter(ticket__empresa=user.empresa_asignada, ticket__es_borrador=False)
-            else:
-                queryset = queryset.none()
+            queryset = queryset.filter(
+                Q(ticket__supervisor__usuario=user) | Q(ticket__contrato__supervisor__usuario=user),
+                ticket__es_borrador=False,
+            ).distinct()
         else:
             if not user.is_staff and user.rol != RolUsuario.ADMINISTRADOR:
                 queryset = queryset.filter(Q(ticket__es_borrador=False) | Q(ticket__creado_por=user))
@@ -640,8 +655,10 @@ class ReporteTicketsView(APIView):
             .order_by('-fecha_creacion')
         )
 
-        if user.rol == RolUsuario.SUPERVISOR_EMPRESA and user.empresa_asignada:
-            queryset = queryset.filter(empresa=user.empresa_asignada)
+        if user.rol == RolUsuario.SUPERVISOR_EMPRESA:
+            queryset = queryset.filter(
+                Q(supervisor__usuario=user) | Q(contrato__supervisor__usuario=user)
+            ).distinct()
 
         empresa = request.query_params.get('empresa')
         if empresa:

@@ -4,9 +4,10 @@ from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
 
+from configuracion.models import Area
 from usuarios.models import RolUsuario, Usuario
 
-from .models import Contrato, Empresa
+from .models import Contrato, Empresa, Supervisor
 
 
 class ContratoAPITestCase(APITestCase):
@@ -89,3 +90,115 @@ class ContratoAPITestCase(APITestCase):
         contrato = Contrato.objects.get(codigo="CT-2026-002")
         self.assertEqual(contrato.empresa, self.empresa)
         self.assertEqual(contrato.dias_respuesta_ticket, 7)
+
+    def test_crear_contrato_con_supervisor(self):
+        area = Area.objects.create(nombre="Obras")
+        u_sup = Usuario.objects.create_user(
+            email="sup@test.cl",
+            password="pass",
+            nombre="Supervisor Juan",
+            rut="12.345.678-9",
+            rol=RolUsuario.SUPERVISOR_EMPRESA,
+        )
+        supervisor = Supervisor.objects.create(usuario=u_sup, empresa=self.empresa, area=area)
+
+        response = self.client.post(
+            "/api/contratos/",
+            {
+                "codigo": "CT-2026-003",
+                "nombre": "Pavimentación",
+                "empresa_rut": self.empresa.rut,
+                "supervisor_id": supervisor.id,
+                "fecha_inicio": "2026-01-01",
+                "fecha_termino": "2026-12-31",
+                "dias_respuesta_ticket": 5,
+            },
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        contrato = Contrato.objects.get(codigo="CT-2026-003")
+        self.assertEqual(contrato.supervisor, supervisor)
+        self.assertEqual(response.data["supervisor_id"], supervisor.id)
+        self.assertEqual(response.data["supervisor_nombre"], "Supervisor Juan")
+
+    def test_no_permite_dos_contratos_vigentes_misma_empresa(self):
+        hoy = timezone.localdate()
+        # Primer contrato vigente
+        Contrato.objects.create(
+            codigo="CT-VIGENTE-1",
+            nombre="Contrato Vigente 1",
+            empresa=self.empresa,
+            fecha_inicio=hoy - timedelta(days=10),
+            fecha_termino=hoy + timedelta(days=50),
+            activo=True,
+        )
+
+        # Intento de crear segundo contrato vigente para la misma empresa
+        response = self.client.post(
+            "/api/contratos/",
+            {
+                "codigo": "CT-VIGENTE-2",
+                "nombre": "Contrato Vigente 2",
+                "empresa_rut": self.empresa.rut,
+                "fecha_inicio": hoy.isoformat(),
+                "fecha_termino": (hoy + timedelta(days=60)).isoformat(),
+                "dias_respuesta_ticket": 5,
+            },
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("empresa", response.data)
+        self.assertIn("ya cuenta con un contrato vigente", str(response.data["empresa"]))
+
+    def test_permite_crear_contrato_si_anterior_esta_terminado(self):
+        hoy = timezone.localdate()
+        # Contrato anterior ya terminado (fecha_termino pasada)
+        Contrato.objects.create(
+            codigo="CT-TERMINADO-1",
+            nombre="Contrato Viejo Terminado",
+            empresa=self.empresa,
+            fecha_inicio=hoy - timedelta(days=100),
+            fecha_termino=hoy - timedelta(days=10),
+            activo=True,
+        )
+
+        # Crear nuevo contrato vigente
+        response = self.client.post(
+            "/api/contratos/",
+            {
+                "codigo": "CT-NUEVO-1",
+                "nombre": "Nuevo Contrato Vigente",
+                "empresa_rut": self.empresa.rut,
+                "fecha_inicio": hoy.isoformat(),
+                "fecha_termino": (hoy + timedelta(days=90)).isoformat(),
+                "dias_respuesta_ticket": 5,
+            },
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+
+    def test_supervisor_solo_ve_sus_contratos(self):
+        area = Area.objects.create(nombre="Obras")
+        u_sup1 = Usuario.objects.create_user(
+            email="sup1@test.cl", password="pass", nombre="Sup 1", rut="11.111.111-2", rol=RolUsuario.SUPERVISOR_EMPRESA
+        )
+        sup1 = Supervisor.objects.create(usuario=u_sup1, empresa=self.empresa, area=area)
+
+        u_sup2 = Usuario.objects.create_user(
+            email="sup2@test.cl", password="pass", nombre="Sup 2", rut="22.222.222-3", rol=RolUsuario.SUPERVISOR_EMPRESA
+        )
+        sup2 = Supervisor.objects.create(usuario=u_sup2, empresa=self.empresa, area=area)
+
+        c1 = Contrato.objects.create(
+            codigo="CT-SUP1", nombre="Contrato Sup 1", empresa=self.empresa,
+            supervisor=sup1, fecha_inicio=date(2026, 1, 1), fecha_termino=date(2026, 12, 31)
+        )
+        c2 = Contrato.objects.create(
+            codigo="CT-SUP2", nombre="Contrato Sup 2", empresa=self.empresa,
+            supervisor=sup2, fecha_inicio=date(2026, 1, 1), fecha_termino=date(2026, 12, 31)
+        )
+
+        # Autenticar como sup1
+        self.client.force_authenticate(user=u_sup1)
+        response = self.client.get("/api/contratos/")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        codigos = [c["codigo"] for c in response.data]
+        self.assertIn("CT-SUP1", codigos)
+        self.assertNotIn("CT-SUP2", codigos)

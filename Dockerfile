@@ -8,8 +8,8 @@ WORKDIR /app
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt \
     && useradd --create-home appuser \
-    && mkdir /staticfiles \
-    && chown appuser:appuser /staticfiles
+    && mkdir -p /staticfiles /app/media \
+    && chown -R appuser:appuser /staticfiles /app/media
 
 COPY --chown=appuser:appuser backend/ ./
 COPY entrypoint.sh /entrypoint.sh

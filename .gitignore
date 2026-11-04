@@ -221,7 +221,8 @@ __marimo__/
 
 # Django generated files
 backend/staticfiles/
-backend/media/
+backend/media/*
+!backend/media/.gitkeep
 
 # Docker Compose local overrides
 docker-compose.override.yml

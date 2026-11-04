@@ -75,6 +75,14 @@ class Contrato(models.Model):
         related_name="contratos",
         verbose_name="Empresa contratista",
     )
+    supervisor = models.ForeignKey(
+        Supervisor,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="contratos",
+        verbose_name="Supervisor asignado",
+    )
     fecha_inicio = models.DateField(verbose_name="Fecha de inicio")
     fecha_termino = models.DateField(verbose_name="Fecha de término")
     dias_respuesta_ticket = models.PositiveIntegerField(
@@ -97,6 +105,12 @@ class Contrato(models.Model):
 
     def __str__(self):
         return f"{self.codigo} - {self.nombre}"
+
+    @property
+    def es_vigente(self) -> bool:
+        from django.utils import timezone
+        hoy = timezone.localdate()
+        return bool(self.activo and self.fecha_inicio <= hoy <= self.fecha_termino)
 
 
 class EstadoOrdenCompra(models.TextChoices):

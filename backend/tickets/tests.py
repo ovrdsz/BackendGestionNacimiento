@@ -275,6 +275,8 @@ class APITicketsTestCase(TestCase):
             empresa=self.empresa,
             area=self.area,
         )
+        self.contrato.supervisor = self.supervisor
+        self.contrato.save()
 
         # Crear un ticket para pruebas de endpoints
         self.ticket = crear_ticket_servicio(
@@ -822,4 +824,94 @@ class APITicketsTestCase(TestCase):
         tiene_recordatorio = self.ticket.actuaciones.filter(tipo=TipoActuacion.RECORDATORIO).exists()
         # Si vence a futuro o próximo, o no duplicado
         self.assertIsNotNone(tiene_recordatorio)
+
+    def test_crear_ticket_autoselecciona_contrato_vigente_y_supervisor(self):
+        self.client.force_authenticate(user=self.admin)
+        # Se envía solo la empresa, el backend debe enlazar el contrato vigente y su supervisor
+        payload = {
+            "empresa_rut": self.empresa.rut,
+            "area": "Obras Municipales",
+            "prioridad": "NORMAL",
+            "fecha_observacion": "2026-10-06",
+            "descripcion": "Observación con asignación automática de contrato y supervisor",
+        }
+        response = self.client.post('/api/tickets/', payload)
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response.data['contrato'], self.contrato.codigo)
+        self.assertEqual(response.data['supervisor']['nombre'], self.supervisor.nombre)
+
+    def test_crear_ticket_falla_si_empresa_no_tiene_contrato_vigente(self):
+        self.client.force_authenticate(user=self.admin)
+        otra_empresa = Empresa.objects.create(
+            rut="77.888.999-0",
+            nombre="Constructora Sin Contrato SpA",
+            email_contacto="sincontrato@test.cl",
+        )
+        payload = {
+            "empresa_rut": otra_empresa.rut,
+            "area": "Obras Municipales",
+            "prioridad": "NORMAL",
+            "fecha_observacion": "2026-10-06",
+            "descripcion": "Intento de ticket sin contrato",
+        }
+        response = self.client.post('/api/tickets/', payload)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("contrato", response.data)
+
+    def test_supervisor_solo_ve_sus_tickets_asociados(self):
+        # Crear otra empresa, contrato y supervisor distinto con su propio ticket
+        otra_empresa = Empresa.objects.create(
+            rut="88.777.666-5",
+            nombre="Empresa Otra SpA",
+            email_contacto="otra@test.cl",
+        )
+        usuario_sup2 = Usuario.objects.create_user(
+            email="sup2@otra.cl",
+            password="pass",
+            nombre="Segundo Supervisor",
+            rut="12.345.678-9",
+            rol=RolUsuario.SUPERVISOR_EMPRESA,
+        )
+        sup2 = Supervisor.objects.create(
+            usuario=usuario_sup2,
+            empresa=otra_empresa,
+            area=self.area,
+        )
+        contrato2 = Contrato.objects.create(
+            codigo="CT-2026-099",
+            nombre="Contrato de Limpieza",
+            empresa=otra_empresa,
+            fecha_inicio=date(2026, 1, 1),
+            fecha_termino=date(2026, 12, 31),
+            supervisor=sup2,
+        )
+        ticket_otro = crear_ticket_servicio(
+            creador=self.admin,
+            empresa=otra_empresa,
+            area=self.area,
+            supervisor=sup2,
+            prioridad=self.prioridad,
+            contrato=contrato2,
+            descripcion="Ticket de otra empresa/supervisor",
+            fecha_observacion=date(2026, 10, 6),
+        )
+
+        # 1. El primer supervisor sólo debe ver self.ticket, no ticket_otro
+        self.client.force_authenticate(user=self.usuario_sup)
+        resp_lista = self.client.get('/api/tickets/')
+        self.assertEqual(resp_lista.status_code, status.HTTP_200_OK)
+        codigos = [t['codigo'] for t in resp_lista.data['results']]
+        self.assertIn(self.ticket.codigo, codigos)
+        self.assertNotIn(ticket_otro.codigo, codigos)
+
+        # 2. El primer supervisor no puede ver detalle del ticket_otro
+        resp_detalle = self.client.get(f'/api/tickets/{ticket_otro.codigo}/')
+        self.assertEqual(resp_detalle.status_code, status.HTTP_403_FORBIDDEN)
+
+        # 3. El primer supervisor no puede ingresar actuaciones en ticket_otro
+        resp_act = self.client.post(
+            f'/api/tickets/{ticket_otro.codigo}/actuaciones/',
+            {'tipo': 'RESPUESTA', 'texto': 'Intento no autorizado'},
+        )
+        self.assertEqual(resp_act.status_code, status.HTTP_403_FORBIDDEN)
 
