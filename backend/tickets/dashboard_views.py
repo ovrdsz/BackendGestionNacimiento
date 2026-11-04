@@ -53,8 +53,16 @@ class DashboardView(APIView):
             else:
                 queryset = queryset.none()
 
-        # Filtro de periodo
-        queryset_periodo = queryset.filter(fecha_creacion__date__gte=fecha_limite)
+        # Filtro de periodo (el frontend envía fechas explícitas)
+        fecha_desde = request.query_params.get('fecha_desde')
+        fecha_hasta = request.query_params.get('fecha_hasta')
+        queryset_periodo = queryset
+        if fecha_desde:
+            queryset_periodo = queryset_periodo.filter(fecha_observacion__gte=fecha_desde)
+        else:
+            queryset_periodo = queryset_periodo.filter(fecha_creacion__date__gte=fecha_limite)
+        if fecha_hasta:
+            queryset_periodo = queryset_periodo.filter(fecha_observacion__lte=fecha_hasta)
 
         # Filtros adicionales
         empresa_param = request.query_params.get('empresa') or request.query_params.get('company_id')
@@ -70,6 +78,13 @@ class DashboardView(APIView):
             queryset_periodo = queryset_periodo.filter(
                 Q(area__nombre__icontains=area_param)
                 | Q(area_id=int(area_param) if area_param.isdigit() else -1)
+            )
+
+        supervisor_param = request.query_params.get('supervisor')
+        if supervisor_param:
+            queryset_periodo = queryset_periodo.filter(
+                Q(supervisor__usuario__rut__iexact=supervisor_param)
+                | Q(supervisor__usuario__nombre__icontains=supervisor_param)
             )
 
         estado_param = request.query_params.get('estado') or request.query_params.get('status')

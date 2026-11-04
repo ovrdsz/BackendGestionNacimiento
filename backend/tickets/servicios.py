@@ -29,6 +29,12 @@ def hoy_en_chile() -> date:
     return timezone.localdate()
 
 
+def tipo_adjunto_por_archivo(archivo) -> str:
+    """Distingue fotografías de antecedentes según el tipo MIME recibido."""
+    mime = getattr(archivo, 'content_type', '') or ''
+    return TipoAdjunto.FOTOGRAFIA if mime.startswith('image/') else TipoAdjunto.DOCUMENTO
+
+
 def calcular_fecha_vencimiento(fecha_inicio: date, dias_habiles: int) -> date:
     """
     Calcula la fecha de vencimiento sumando días hábiles a la fecha_inicio.
@@ -247,7 +253,7 @@ def crear_ticket_servicio(
                 ticket=ticket,
                 actuacion=actuacion_inicial,
                 subido_por=creador,
-                tipo=TipoAdjunto.FOTOGRAFIA,
+                tipo=tipo_adjunto_por_archivo(adjunto_file),
                 nombre_archivo=getattr(adjunto_file, 'name', f"evidencia_{idx+1}.jpg"),
                 archivo=adjunto_file,
                 mime_type=getattr(adjunto_file, 'content_type', 'image/jpeg'),
@@ -368,7 +374,7 @@ def registrar_actuacion_servicio(
                 ticket=ticket,
                 actuacion=actuacion,
                 subido_por=usuario,
-                tipo=TipoAdjunto.FOTOGRAFIA,
+                tipo=tipo_adjunto_por_archivo(archivo),
                 nombre_archivo=getattr(archivo, 'name', f"adjunto_{idx+1}.jpg"),
                 archivo=archivo,
                 mime_type=getattr(archivo, 'content_type', 'image/jpeg'),

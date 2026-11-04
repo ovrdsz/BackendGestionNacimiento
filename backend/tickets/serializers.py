@@ -13,6 +13,7 @@ from .models import (
     TicketAdjunto,
     EstadoTicket,
     TipoActuacion,
+    TipoAdjunto,
     Notificacion,
     TicketEnlaceConsulta,
 )
@@ -34,6 +35,11 @@ class FotoTicketSerializer(serializers.ModelSerializer):
     # Ruta relativa: el navegador la resuelve contra el frontend, que proxya
     # /media. Una URL absoluta expondría el host interno (ej. muni-backend).
     return obj.archivo.url
+
+
+class AdjuntoTicketSerializer(FotoTicketSerializer):
+  class Meta(FotoTicketSerializer.Meta):
+    fields = FotoTicketSerializer.Meta.fields + ['tipo']
 
 
 class AutorActuacionSerializer(serializers.Serializer):
@@ -75,7 +81,8 @@ class ActuacionSerializer(serializers.ModelSerializer):
       source='estado_nuevo', allow_blank=True, default=''
   )
   fecha_creacion = serializers.DateTimeField(source='created_at')
-  fotos = FotoTicketSerializer(source='adjuntos', many=True, read_only=True)
+  fotos = serializers.SerializerMethodField()
+  adjuntos = serializers.SerializerMethodField()
 
   class Meta:
     model = TicketActuacion
@@ -88,7 +95,22 @@ class ActuacionSerializer(serializers.ModelSerializer):
         'estado_hasta',
         'fecha_creacion',
         'fotos',
+        'adjuntos',
     ]
+
+  def get_fotos(self, obj):
+    fotos = [
+        adjunto for adjunto in obj.adjuntos.all()
+        if adjunto.tipo == TipoAdjunto.FOTOGRAFIA
+    ]
+    return FotoTicketSerializer(fotos, many=True, context=self.context).data
+
+  def get_adjuntos(self, obj):
+    adjuntos = [
+        adjunto for adjunto in obj.adjuntos.all()
+        if adjunto.tipo == TipoAdjunto.DOCUMENTO
+    ]
+    return AdjuntoTicketSerializer(adjuntos, many=True, context=self.context).data
 
   def get_tipo(self, obj) -> str:
     mapping = {
@@ -209,12 +231,14 @@ class TicketListSerializer(serializers.ModelSerializer):
 class TicketDetailSerializer(TicketListSerializer):
   contrato_detalle = serializers.SerializerMethodField()
   fotos = serializers.SerializerMethodField()
+  adjuntos = serializers.SerializerMethodField()
   actuaciones = serializers.SerializerMethodField()
 
   class Meta(TicketListSerializer.Meta):
     fields = TicketListSerializer.Meta.fields + [
         'contrato_detalle',
         'fotos',
+        'adjuntos',
         'actuaciones',
     ]
 
@@ -224,11 +248,18 @@ class TicketDetailSerializer(TicketListSerializer):
     return ContratoDetailSerializer(obj.contrato).data
 
   def get_fotos(self, obj):
-    # Fotografías del ticket
-    adjuntos = obj.adjuntos.all()
-    return FotoTicketSerializer(
-        adjuntos, many=True, context=self.context
-    ).data
+    fotos = [
+        adjunto for adjunto in obj.adjuntos.all()
+        if adjunto.tipo == TipoAdjunto.FOTOGRAFIA
+    ]
+    return FotoTicketSerializer(fotos, many=True, context=self.context).data
+
+  def get_adjuntos(self, obj):
+    adjuntos = [
+        adjunto for adjunto in obj.adjuntos.all()
+        if adjunto.tipo == TipoAdjunto.DOCUMENTO
+    ]
+    return AdjuntoTicketSerializer(adjuntos, many=True, context=self.context).data
 
   def get_actuaciones(self, obj):
     actuaciones = obj.actuaciones.all().order_by('created_at')

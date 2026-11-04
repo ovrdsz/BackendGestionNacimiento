@@ -1,11 +1,10 @@
 from rest_framework import generics, status
 from rest_framework.views import APIView
 from rest_framework.response import Response
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import BasePermission, IsAuthenticated
 from drf_spectacular.utils import extend_schema
 
 from usuarios.models import Usuario, RolUsuario
-from usuarios.serializers import UsuarioSerializer
 from contratos.models import Empresa
 from contratos.serializers import EmpresaSerializer
 
@@ -16,7 +15,18 @@ from .serializers import (
     FeriadoSerializer,
     DestinatarioNotificacionSerializer,
     ParametroSistemaSerializer,
+    AdminUsuarioSerializer,
 )
+
+
+class EsAdministradorMunicipal(BasePermission):
+    def has_permission(self, request, view):
+        usuario = request.user
+        return bool(
+            usuario
+            and usuario.is_authenticated
+            and (usuario.is_staff or usuario.rol == RolUsuario.ADMINISTRADOR)
+        )
 
 
 @extend_schema(summary="Configuración general del sistema")
@@ -143,22 +153,16 @@ class AdminEmpresaDetailView(generics.RetrieveUpdateDestroyAPIView):
 
 @extend_schema(summary="Admin: Listar y crear usuarios")
 class AdminUsuariosListView(generics.ListCreateAPIView):
-    permission_classes = [IsAuthenticated]
-    serializer_class = UsuarioSerializer
+    permission_classes = [EsAdministradorMunicipal]
+    serializer_class = AdminUsuarioSerializer
     pagination_class = None
 
     def get_queryset(self):
-        return Usuario.objects.all().order_by('nombre')
-
-    def perform_create(self, serializer):
-        user = serializer.save()
-        password = self.request.data.get('password', 'password123')
-        user.set_password(password)
-        user.save()
+        return Usuario.objects.select_related('perfil_supervisor__empresa').order_by('nombre')
 
 
 @extend_schema(summary="Admin: Detalle, modificación y eliminación de usuario")
 class AdminUsuarioDetailView(generics.RetrieveUpdateDestroyAPIView):
-    permission_classes = [IsAuthenticated]
-    serializer_class = UsuarioSerializer
-    queryset = Usuario.objects.all()
+    permission_classes = [EsAdministradorMunicipal]
+    serializer_class = AdminUsuarioSerializer
+    queryset = Usuario.objects.select_related('perfil_supervisor__empresa')

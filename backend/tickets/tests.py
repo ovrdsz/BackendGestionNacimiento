@@ -1,5 +1,6 @@
-from datetime import date
+from datetime import date, timedelta
 from django.test import TestCase
+from django.utils import timezone
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
 from rest_framework.test import APIClient
@@ -9,7 +10,15 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from configuracion.models import Area, Prioridad, Feriado
 from contratos.models import Empresa, Supervisor, Contrato
 from usuarios.models import Usuario, RolUsuario
-from .models import Ticket, TicketActuacion, TicketAdjunto, EstadoTicket, TipoActuacion
+from .models import (
+    Ticket,
+    TicketActuacion,
+    TicketAdjunto,
+    EstadoTicket,
+    TipoActuacion,
+    TipoAdjunto,
+    Notificacion,
+)
 from .servicios import (
     calcular_fecha_vencimiento,
     calcular_dias_restantes,
@@ -324,6 +333,35 @@ class APITicketsTestCase(TestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertTrue(response.data['fotos'][0]['archivo'].startswith('/media/'))
 
+    def test_detalle_ticket_separa_fotos_y_antecedentes(self):
+        TicketAdjunto.objects.create(
+            ticket=self.ticket,
+            subido_por=self.admin,
+            nombre_archivo="foto.jpg",
+            archivo=SimpleUploadedFile(
+                "foto.jpg", b"contenido", content_type="image/jpeg"
+            ),
+        )
+        TicketAdjunto.objects.create(
+            ticket=self.ticket,
+            subido_por=self.admin,
+            tipo=TipoAdjunto.DOCUMENTO,
+            nombre_archivo="informe.pdf",
+            archivo=SimpleUploadedFile(
+                "informe.pdf", b"%PDF-1.4", content_type="application/pdf"
+            ),
+        )
+
+        self.client.force_authenticate(user=self.admin)
+        response = self.client.get(f'/api/tickets/{self.ticket.codigo}/')
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data['fotos']), 1)
+        self.assertEqual(response.data['fotos'][0]['nombre_original'], 'foto.jpg')
+        self.assertEqual(len(response.data['adjuntos']), 1)
+        self.assertEqual(response.data['adjuntos'][0]['nombre_original'], 'informe.pdf')
+        self.assertEqual(response.data['adjuntos'][0]['tipo'], TipoAdjunto.DOCUMENTO)
+
     def test_crear_ticket_endpoint(self):
         self.client.force_authenticate(user=self.admin)
         payload = {
@@ -341,6 +379,53 @@ class APITicketsTestCase(TestCase):
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.assertEqual(response.data['codigo'], 'FIS-2026-0002')
         self.assertEqual(response.data['estado'], EstadoTicket.ABIERTO)
+
+    def test_crear_ticket_guarda_coordenadas(self):
+        self.client.force_authenticate(user=self.admin)
+        payload = {
+            "empresa_rut": "76.123.456-7",
+            "supervisor_rut": "9.876.543-2",
+            "contrato": "CT-2024-018",
+            "area": "Obras Municipales",
+            "prioridad": "NORMAL",
+            "fecha_observacion": "2026-10-06",
+            "descripcion": "Falta de tapas de cámaras en vereda",
+            "latitud": "-33.4421400",
+            "longitud": "-70.6534000",
+        }
+
+        response = self.client.post('/api/tickets/', payload)
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertTrue(response.data['coordenadas'].startswith('-33.44214'))
+        ticket = Ticket.objects.get(codigo=response.data['codigo'])
+        self.assertIsNotNone(ticket.latitud)
+        self.assertIsNotNone(ticket.longitud)
+
+    def test_crear_ticket_clasifica_fotos_y_antecedentes(self):
+        self.client.force_authenticate(user=self.admin)
+        foto = SimpleUploadedFile("foto.jpg", b"contenido", content_type="image/jpeg")
+        documento = SimpleUploadedFile(
+            "informe.pdf", b"%PDF-1.4", content_type="application/pdf"
+        )
+        payload = {
+            "empresa_rut": "76.123.456-7",
+            "supervisor_rut": "9.876.543-2",
+            "contrato": "CT-2024-018",
+            "area": "Obras Municipales",
+            "prioridad": "NORMAL",
+            "fecha_observacion": "2026-10-06",
+            "descripcion": "Falta de tapas de cámaras en vereda",
+            "fotos": [foto],
+            "adjuntos": [documento],
+        }
+
+        response = self.client.post('/api/tickets/', payload, format='multipart')
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(len(response.data['fotos']), 1)
+        self.assertEqual(len(response.data['adjuntos']), 1)
+        self.assertEqual(response.data['adjuntos'][0]['tipo'], TipoAdjunto.DOCUMENTO)
 
     def test_crear_ticket_rechaza_empresa_inactiva(self):
         self.empresa.activo = False
@@ -401,6 +486,51 @@ class APITicketsTestCase(TestCase):
         self.assertIn("segmentos", response.data)
         self.assertIn("proximos_vencer", response.data)
 
+    def test_resumen_aplica_fechas_y_supervisor_del_dashboard(self):
+        otro_supervisor_usuario = Usuario.objects.create_user(
+            email="sup2@losandes.cl",
+            password="pass",
+            nombre="Carlos Herrera",
+            rut="8.765.432-1",
+            rol=RolUsuario.SUPERVISOR_EMPRESA,
+        )
+        otro_supervisor = Supervisor.objects.create(
+            usuario=otro_supervisor_usuario,
+            empresa=self.empresa,
+            area=self.area,
+        )
+        crear_ticket_servicio(
+            creador=self.admin,
+            empresa=self.empresa,
+            area=self.area,
+            supervisor=otro_supervisor,
+            prioridad=self.prioridad,
+            descripcion="Otro supervisor en el mismo periodo",
+            fecha_observacion=date(2026, 10, 6),
+        )
+        crear_ticket_servicio(
+            creador=self.admin,
+            empresa=self.empresa,
+            area=self.area,
+            supervisor=self.supervisor,
+            prioridad=self.prioridad,
+            descripcion="Mismo supervisor fuera del periodo",
+            fecha_observacion=date(2025, 12, 1),
+        )
+
+        self.client.force_authenticate(user=self.admin)
+        response = self.client.get(
+            '/api/tickets/resumen/',
+            {
+                'fecha_desde': '2026-10-01',
+                'supervisor': self.usuario_sup.rut,
+            },
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data['total'], 1)
+        self.assertEqual(response.data['por_estado'][EstadoTicket.ABIERTO], 1)
+
     def test_resumen_supervisor_solo_incluye_actividad_de_su_empresa(self):
         otra_empresa = Empresa.objects.create(
             rut="77.777.777-7",
@@ -446,6 +576,103 @@ class APITicketsTestCase(TestCase):
         self.assertEqual(response['Content-Type'], 'application/pdf')
         self.assertTrue(len(response.content) > 1000)
 
+    def test_reporte_tickets_aplica_filtros_del_dashboard(self):
+        otra_area = Area.objects.create(nombre="Tránsito")
+        otro_supervisor_usuario = Usuario.objects.create_user(
+            email="sup2@losandes.cl",
+            password="pass",
+            nombre="Carlos Herrera",
+            rut="8.765.432-1",
+            rol=RolUsuario.SUPERVISOR_EMPRESA,
+        )
+        otro_supervisor = Supervisor.objects.create(
+            usuario=otro_supervisor_usuario,
+            empresa=self.empresa,
+            area=otra_area,
+        )
+        otra_empresa = Empresa.objects.create(
+            rut="77.777.777-7",
+            nombre="Otra Constructora SpA",
+        )
+        otro_supervisor_empresa = Usuario.objects.create_user(
+            email="sup3@otra.cl",
+            password="pass",
+            nombre="Andrea Rojas",
+            rut="7.654.321-0",
+            rol=RolUsuario.SUPERVISOR_EMPRESA,
+        )
+        supervisor_otra_empresa = Supervisor.objects.create(
+            usuario=otro_supervisor_empresa,
+            empresa=otra_empresa,
+            area=self.area,
+        )
+
+        ticket_vencido = crear_ticket_servicio(
+            creador=self.admin,
+            empresa=self.empresa,
+            area=self.area,
+            supervisor=self.supervisor,
+            prioridad=self.prioridad,
+            descripcion="Mismo contexto, estado distinto",
+            fecha_observacion=date(2026, 10, 6),
+        )
+        Ticket.objects.filter(pk=ticket_vencido.pk).update(estado=EstadoTicket.VENCIDO)
+        crear_ticket_servicio(
+            creador=self.admin,
+            empresa=self.empresa,
+            area=otra_area,
+            supervisor=self.supervisor,
+            prioridad=self.prioridad,
+            descripcion="Otra área",
+            fecha_observacion=date(2026, 10, 6),
+        )
+        crear_ticket_servicio(
+            creador=self.admin,
+            empresa=self.empresa,
+            area=self.area,
+            supervisor=otro_supervisor,
+            prioridad=self.prioridad,
+            descripcion="Otro supervisor",
+            fecha_observacion=date(2026, 10, 6),
+        )
+        crear_ticket_servicio(
+            creador=self.admin,
+            empresa=otra_empresa,
+            area=self.area,
+            supervisor=supervisor_otra_empresa,
+            prioridad=self.prioridad,
+            descripcion="Otra empresa",
+            fecha_observacion=date(2026, 10, 6),
+        )
+        crear_ticket_servicio(
+            creador=self.admin,
+            empresa=self.empresa,
+            area=self.area,
+            supervisor=self.supervisor,
+            prioridad=self.prioridad,
+            descripcion="Fuera del rango de fechas",
+            fecha_observacion=date(2025, 12, 1),
+        )
+
+        self.client.force_authenticate(user=self.admin)
+        response = self.client.get(
+            '/api/tickets/reporte/',
+            {
+                'empresa': self.empresa.rut,
+                'area': self.area.nombre,
+                'estado': 'ABIERTO',
+                'supervisor': self.usuario_sup.rut,
+                'fecha_desde': '2026-10-01',
+                'fecha_hasta': '2026-10-31',
+            },
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            [ticket['codigo'] for ticket in response.data['results']],
+            [self.ticket.codigo],
+        )
+
     def test_timeline_ticket_pdf(self):
         self.client.force_authenticate(user=self.admin)
         response = self.client.get(f'/api/tickets/{self.ticket.codigo}/timeline.pdf')
@@ -482,6 +709,23 @@ class APITicketsTestCase(TestCase):
         self.assertEqual(pub_resp.status_code, status.HTTP_200_OK)
         self.assertEqual(pub_resp.data['codigo'], self.ticket.codigo)
 
+        # 3. El token queda consumido y no puede reutilizarse
+        repetida = self.client.get(f'/api/consulta/{token}/')
+        self.assertEqual(repetida.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_enlace_consulta_expirado(self):
+        self.client.force_authenticate(user=self.admin)
+        gen_resp = self.client.post(f'/api/tickets/{self.ticket.codigo}/enlace-consulta/')
+        token = gen_resp.data['token']
+        self.ticket.enlaces_consulta.filter(token=token).update(
+            expira_en=timezone.now() - timedelta(days=1)
+        )
+
+        self.client.logout()
+        response = self.client.get(f'/api/consulta/{token}/')
+
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
     def test_notificaciones_y_marcar_leidas(self):
         # Verificar que el supervisor recibió la notificación de creación del ticket
         self.client.force_authenticate(user=self.usuario_sup)
@@ -496,6 +740,30 @@ class APITicketsTestCase(TestCase):
 
         resp_after = self.client.get('/api/notificaciones/?page_size=10')
         self.assertEqual(resp_after.data['no_leidas'], 0)
+
+    def test_notificaciones_pagina_resultados(self):
+        for indice in range(3):
+            Notificacion.objects.create(
+                usuario=self.admin,
+                ticket=self.ticket,
+                tipo=TipoActuacion.COMENTARIO,
+                texto=f"Notificación {indice}",
+            )
+
+        self.client.force_authenticate(user=self.admin)
+        primera = self.client.get('/api/notificaciones/?page_size=2&page=1')
+        segunda = self.client.get('/api/notificaciones/?page_size=2&page=2')
+
+        self.assertEqual(primera.status_code, status.HTTP_200_OK)
+        self.assertEqual(primera.data['count'], 3)
+        self.assertEqual(len(primera.data['results']), 2)
+        self.assertEqual(primera.data['next'], 2)
+        self.assertEqual(len(segunda.data['results']), 1)
+        self.assertEqual(segunda.data['previous'], 1)
+        self.assertIsNone(segunda.data['next'])
+        ids_primera = {item['id'] for item in primera.data['results']}
+        ids_segunda = {item['id'] for item in segunda.data['results']}
+        self.assertFalse(ids_primera & ids_segunda)
 
     def test_comando_revisar_vencimientos(self):
         # Crear un ticket vencido

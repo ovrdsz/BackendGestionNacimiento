@@ -1,4 +1,8 @@
+from django.db import transaction
 from rest_framework import serializers
+from rest_framework.validators import UniqueValidator
+from contratos.models import Empresa, Supervisor
+from usuarios.models import RolUsuario, Usuario
 from .models import Area, Prioridad, Feriado, ParametroSistema, DestinatarioNotificacion
 
 
@@ -42,6 +46,130 @@ class DestinatarioNotificacionSerializer(serializers.ModelSerializer):
     class Meta:
         model = DestinatarioNotificacion
         fields = ['id', 'nombre', 'correo', 'activo']
+
+
+class AdminUsuarioSerializer(serializers.ModelSerializer):
+    correo = serializers.EmailField(
+        source='email',
+        validators=[UniqueValidator(queryset=Usuario.objects.all())],
+    )
+    rol = serializers.ChoiceField(choices=['MUNICIPAL', 'EMPRESA'])
+    cargo = serializers.CharField(write_only=True, required=False, allow_blank=True)
+    empresa_rut = serializers.CharField(write_only=True, required=False, allow_blank=True)
+    empresa = serializers.SerializerMethodField()
+    password = serializers.CharField(write_only=True, required=False, min_length=8)
+
+    ROLES_POR_CARGO = {
+        'ADMINISTRADOR': RolUsuario.ADMINISTRADOR,
+        'DIRECTOR': RolUsuario.DIRECTOR,
+        'INSPECTOR': RolUsuario.USUARIO_MUNICIPAL,
+    }
+    CARGOS_POR_ROL = {
+        RolUsuario.ADMINISTRADOR: 'ADMINISTRADOR',
+        RolUsuario.DIRECTOR: 'DIRECTOR',
+        RolUsuario.USUARIO_MUNICIPAL: 'INSPECTOR',
+    }
+
+    class Meta:
+        model = Usuario
+        fields = [
+            'id', 'nombre', 'correo', 'rut', 'rol', 'cargo', 'empresa',
+            'empresa_rut', 'is_active', 'password',
+        ]
+
+    def validate(self, attrs):
+        rol_frontend = attrs.get('rol')
+        rol_actual = getattr(self.instance, 'rol', None)
+        if rol_frontend is None and self.instance:
+            rol_frontend = (
+                'EMPRESA'
+                if rol_actual == RolUsuario.SUPERVISOR_EMPRESA
+                else 'MUNICIPAL'
+            )
+
+        es_empresa_actual = rol_actual == RolUsuario.SUPERVISOR_EMPRESA
+        es_empresa_nuevo = rol_frontend == 'EMPRESA'
+        if self.instance and es_empresa_actual != es_empresa_nuevo:
+            raise serializers.ValidationError({
+                'rol': 'No se puede cambiar el tipo de cuenta desde este formulario.'
+            })
+
+        if es_empresa_nuevo:
+            empresa_rut = attrs.get('empresa_rut')
+            if not empresa_rut and self.instance:
+                perfil = Supervisor.objects.select_related('empresa').filter(
+                    usuario=self.instance
+                ).first()
+                empresa_rut = perfil.empresa.rut if perfil else ''
+            empresa = Empresa.objects.filter(rut__iexact=empresa_rut or '').first()
+            if not empresa or not empresa.activo:
+                raise serializers.ValidationError({
+                    'empresa_rut': 'Selecciona una empresa activa válida.'
+                })
+            attrs['rol'] = RolUsuario.SUPERVISOR_EMPRESA
+            attrs['empresa_admin'] = empresa
+        else:
+            cargo = attrs.get('cargo')
+            if not cargo and self.instance:
+                cargo = self.CARGOS_POR_ROL.get(rol_actual)
+            rol = self.ROLES_POR_CARGO.get(cargo)
+            if not rol:
+                raise serializers.ValidationError({
+                    'cargo': 'Selecciona un cargo municipal válido.'
+                })
+            attrs['rol'] = rol
+
+        attrs.pop('cargo', None)
+        attrs.pop('empresa_rut', None)
+        if self.instance is None and not attrs.get('password'):
+            raise serializers.ValidationError({
+                'password': 'La contraseña inicial es obligatoria.'
+            })
+        return attrs
+
+    @transaction.atomic
+    def create(self, validated_data):
+        empresa = validated_data.pop('empresa_admin', None)
+        password = validated_data.pop('password')
+        usuario = Usuario.objects.create_user(password=password, **validated_data)
+        if empresa:
+            Supervisor.objects.create(usuario=usuario, empresa=empresa)
+        return usuario
+
+    @transaction.atomic
+    def update(self, instance, validated_data):
+        empresa = validated_data.pop('empresa_admin', None)
+        password = validated_data.pop('password', None)
+        for campo, valor in validated_data.items():
+            setattr(instance, campo, valor)
+        if password:
+            instance.set_password(password)
+        instance.save()
+        if instance.rol == RolUsuario.SUPERVISOR_EMPRESA and empresa:
+            perfil, _ = Supervisor.objects.update_or_create(
+                usuario=instance,
+                defaults={'empresa': empresa},
+            )
+            instance.perfil_supervisor = perfil
+        return instance
+
+    def get_empresa(self, obj):
+        try:
+            empresa = obj.perfil_supervisor.empresa
+        except Supervisor.DoesNotExist:
+            return None
+        return {
+            'rut': empresa.rut,
+            'nombre': empresa.nombre,
+            'activo': empresa.activo,
+        }
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        es_empresa = instance.rol == RolUsuario.SUPERVISOR_EMPRESA
+        data['rol'] = 'EMPRESA' if es_empresa else 'MUNICIPAL'
+        data['cargo'] = self.CARGOS_POR_ROL.get(instance.rol, '')
+        return data
 
 
 class ParametroSistemaSerializer(serializers.ModelSerializer):

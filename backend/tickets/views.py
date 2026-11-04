@@ -1,5 +1,7 @@
 from datetime import datetime, date
+from django.db import transaction
 from django.db.models import Q
+from django.utils import timezone
 from django.shortcuts import get_object_or_404
 from rest_framework import status
 from rest_framework.pagination import PageNumberPagination
@@ -526,27 +528,31 @@ class ConsultaPublicaTicketView(APIView):
         responses={200: TicketDetailSerializer},
     )
     def get(self, request, token):
-        enlace = get_object_or_404(
-            TicketEnlaceConsulta.objects.select_related(
-                'ticket',
-                'ticket__empresa',
-                'ticket__area',
-                'ticket__supervisor',
-                'ticket__supervisor__usuario',
-                'ticket__contrato',
-                'ticket__prioridad',
-                'ticket__creado_por',
-            ),
-            token=token,
-            activo=True,
-        )
+        with transaction.atomic():
+            enlace = get_object_or_404(
+                TicketEnlaceConsulta.objects.select_for_update(),
+                token=token,
+                activo=True,
+            )
 
-        ticket = enlace.ticket
-        if ticket.es_borrador:
-            return Response({"detail": "Ticket no disponible para consulta pública."}, status=status.HTTP_404_NOT_FOUND)
+            if enlace.expira_en and enlace.expira_en <= timezone.now():
+                enlace.activo = False
+                enlace.save(update_fields=['activo'])
+                return Response(
+                    {"detail": "Enlace de consulta expirado."},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
 
-        serializer = TicketDetailSerializer(ticket, context={'request': request})
-        return Response(serializer.data, status=status.HTTP_200_OK)
+            ticket = enlace.ticket
+            if ticket.es_borrador:
+                return Response({"detail": "Ticket no disponible para consulta pública."}, status=status.HTTP_404_NOT_FOUND)
+
+            serializer = TicketDetailSerializer(ticket, context={'request': request})
+            datos = serializer.data
+            enlace.activo = False
+            enlace.save(update_fields=['activo'])
+
+        return Response(datos, status=status.HTTP_200_OK)
 
 
 class NotificacionesListView(APIView):
@@ -567,16 +573,20 @@ class NotificacionesListView(APIView):
         no_leidas = qs.filter(leida=False).count()
         try:
             page_size = int(request.query_params.get('page_size', 8))
+            page = max(1, int(request.query_params.get('page', 1)))
         except (ValueError, TypeError):
             page_size = 8
+            page = 1
 
-        items = qs[:page_size]
+        total = qs.count()
+        inicio = (page - 1) * page_size
+        items = qs[inicio:inicio + page_size]
         serializer = NotificacionSerializer(items, many=True, context={'request': request})
 
         return Response({
-            "count": qs.count(),
-            "next": None,
-            "previous": None,
+            "count": total,
+            "next": page + 1 if inicio + page_size < total else None,
+            "previous": page - 1 if page > 1 else None,
             "no_leidas": no_leidas,
             "results": serializer.data,
         })
@@ -623,6 +633,37 @@ class ReporteTicketsView(APIView):
 
         if user.rol == RolUsuario.SUPERVISOR_EMPRESA and user.empresa_asignada:
             queryset = queryset.filter(empresa=user.empresa_asignada)
+
+        empresa = request.query_params.get('empresa')
+        if empresa:
+            queryset = queryset.filter(
+                Q(empresa__rut__iexact=empresa) | Q(empresa__nombre__icontains=empresa)
+            )
+
+        area = request.query_params.get('area')
+        if area:
+            queryset = queryset.filter(area__nombre__icontains=area)
+
+        estado = request.query_params.get('estado')
+        if estado:
+            queryset = queryset.filter(estado__in=[
+                valor.strip().upper() for valor in estado.split(',') if valor.strip()
+            ])
+
+        supervisor = request.query_params.get('supervisor')
+        if supervisor:
+            queryset = queryset.filter(
+                Q(supervisor__usuario__rut__iexact=supervisor)
+                | Q(supervisor__usuario__nombre__icontains=supervisor)
+            )
+
+        fecha_desde = request.query_params.get('fecha_desde')
+        if fecha_desde:
+            queryset = queryset.filter(fecha_observacion__gte=fecha_desde)
+
+        fecha_hasta = request.query_params.get('fecha_hasta')
+        if fecha_hasta:
+            queryset = queryset.filter(fecha_observacion__lte=fecha_hasta)
 
         alcance = request.query_params.get('alcance', 'resumen')
         serializer_class = TicketDetailSerializer if alcance == 'detalle' else TicketListSerializer
