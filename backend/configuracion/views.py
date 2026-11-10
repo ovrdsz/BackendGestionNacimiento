@@ -7,6 +7,8 @@ from rest_framework.permissions import BasePermission, IsAuthenticated
 from drf_spectacular.utils import extend_schema
 
 from usuarios.models import Usuario, RolUsuario
+from usuarios.acceso import es_administrador
+from tickets.acceso import tickets_visibles
 from contratos.models import Empresa
 from contratos.serializers import EmpresaSerializer
 
@@ -27,7 +29,7 @@ class EsAdministradorMunicipal(BasePermission):
         return bool(
             usuario
             and usuario.is_authenticated
-            and (usuario.is_staff or usuario.rol == RolUsuario.ADMINISTRADOR)
+            and es_administrador(usuario)
         )
 
 
@@ -57,8 +59,19 @@ class AreaListView(generics.ListCreateAPIView):
     serializer_class = AreaSerializer
     pagination_class = None
 
+    def get_permissions(self):
+        if self.request.method not in ('GET', 'HEAD', 'OPTIONS'):
+            return [EsAdministradorMunicipal()]
+        return super().get_permissions()
+
     def get_queryset(self):
-        return Area.objects.filter(activo=True).order_by('nombre')
+        user = self.request.user
+        qs = Area.objects.filter(activo=True).order_by('nombre')
+        if es_administrador(user):
+            return qs
+        if user.rol == RolUsuario.SUPERVISOR_EMPRESA:
+            return qs.filter(pk__in=tickets_visibles(user).values('area_id'))
+        return qs.filter(pk=user.area_id)
 
 
 @extend_schema(summary="Detalle, actualización y eliminación de área municipal")
@@ -66,6 +79,20 @@ class AreaDetailView(generics.RetrieveUpdateDestroyAPIView):
     permission_classes = [IsAuthenticated]
     serializer_class = AreaSerializer
     queryset = Area.objects.all()
+
+    def get_permissions(self):
+        if self.request.method not in ('GET', 'HEAD', 'OPTIONS'):
+            return [EsAdministradorMunicipal()]
+        return super().get_permissions()
+
+    def get_queryset(self):
+        user = self.request.user
+        qs = super().get_queryset()
+        if es_administrador(user):
+            return qs
+        if user.rol == RolUsuario.SUPERVISOR_EMPRESA:
+            return qs.filter(pk__in=tickets_visibles(user).values('area_id'), activo=True)
+        return qs.filter(pk=user.area_id, activo=True)
 
     def perform_destroy(self, instance):
         try:
@@ -140,7 +167,7 @@ class ParametroSistemaListView(generics.ListAPIView):
 # Vistas de Administración para el Panel Admin del Frontend:
 @extend_schema(summary="Admin: Listar y crear empresas")
 class AdminEmpresasListView(generics.ListCreateAPIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [EsAdministradorMunicipal]
     serializer_class = EmpresaSerializer
     pagination_class = None
 
@@ -150,7 +177,7 @@ class AdminEmpresasListView(generics.ListCreateAPIView):
 
 @extend_schema(summary="Admin: Detalle y modificación de empresa por RUT o ID")
 class AdminEmpresaDetailView(generics.RetrieveUpdateDestroyAPIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [EsAdministradorMunicipal]
     serializer_class = EmpresaSerializer
     queryset = Empresa.objects.all()
 

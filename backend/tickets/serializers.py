@@ -18,6 +18,8 @@ from .models import (
     TicketEnlaceConsulta,
 )
 from .servicios import calcular_dias_restantes
+from .acceso import puede_participar
+from .archivos import url_archivo_ticket
 
 
 class FotoTicketSerializer(serializers.ModelSerializer):
@@ -34,7 +36,7 @@ class FotoTicketSerializer(serializers.ModelSerializer):
       return ''
     # Ruta relativa: el navegador la resuelve contra el frontend, que proxya
     # /media. Una URL absoluta expondría el host interno (ej. muni-backend).
-    return obj.archivo.url
+    return url_archivo_ticket(obj, consulta_publica=self.context.get('consulta_publica', False))
 
 
 class AdjuntoTicketSerializer(FotoTicketSerializer):
@@ -229,6 +231,7 @@ class TicketListSerializer(serializers.ModelSerializer):
 
 
 class TicketDetailSerializer(TicketListSerializer):
+  puede_participar = serializers.SerializerMethodField()
   contrato_detalle = serializers.SerializerMethodField()
   fotos = serializers.SerializerMethodField()
   adjuntos = serializers.SerializerMethodField()
@@ -236,11 +239,16 @@ class TicketDetailSerializer(TicketListSerializer):
 
   class Meta(TicketListSerializer.Meta):
     fields = TicketListSerializer.Meta.fields + [
+        'puede_participar',
         'contrato_detalle',
         'fotos',
         'adjuntos',
         'actuaciones',
     ]
+
+  def get_puede_participar(self, obj) -> bool:
+    request = self.context.get('request')
+    return bool(request and request.user.is_authenticated and puede_participar(request.user, obj))
 
   def get_contrato_detalle(self, obj):
     if not obj.contrato:

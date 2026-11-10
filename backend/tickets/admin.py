@@ -1,4 +1,5 @@
 from django.contrib import admin
+from usuarios.acceso import es_administrador
 from .models import (
     Ticket,
     TicketParticipante,
@@ -7,6 +8,24 @@ from .models import (
     TicketEnlaceConsulta,
     Notificacion,
 )
+
+
+class SoloAdministradorTicketsMixin:
+    """Ser staff no amplía el acceso municipal a la administración técnica."""
+    def has_module_permission(self, request):
+        return es_administrador(request.user) and super().has_module_permission(request)
+
+    def has_view_permission(self, request, obj=None):
+        return es_administrador(request.user) and super().has_view_permission(request, obj)
+
+    def has_add_permission(self, request):
+        return es_administrador(request.user) and super().has_add_permission(request)
+
+    def has_change_permission(self, request, obj=None):
+        return es_administrador(request.user) and super().has_change_permission(request, obj)
+
+    def has_delete_permission(self, request, obj=None):
+        return es_administrador(request.user) and super().has_delete_permission(request, obj)
 
 class TicketParticipanteInline(admin.TabularInline):
     model = TicketParticipante
@@ -28,7 +47,7 @@ class TicketAdjuntoInline(admin.TabularInline):
 
 
 @admin.register(Ticket)
-class TicketAdmin(admin.ModelAdmin):
+class TicketAdmin(SoloAdministradorTicketsMixin, admin.ModelAdmin):
     list_display = [
         'codigo',
         'empresa',
@@ -55,7 +74,7 @@ class TicketAdmin(admin.ModelAdmin):
 
 
 @admin.register(TicketActuacion)
-class TicketActuacionAdmin(admin.ModelAdmin):
+class TicketActuacionAdmin(SoloAdministradorTicketsMixin, admin.ModelAdmin):
     list_display = [
         'ticket',
         'tipo',
@@ -71,7 +90,7 @@ class TicketActuacionAdmin(admin.ModelAdmin):
 
 
 @admin.register(TicketAdjunto)
-class TicketAdjuntoAdmin(admin.ModelAdmin):
+class TicketAdjuntoAdmin(SoloAdministradorTicketsMixin, admin.ModelAdmin):
     list_display = [
         'ticket',
         'nombre_archivo',
@@ -86,14 +105,14 @@ class TicketAdjuntoAdmin(admin.ModelAdmin):
 
 
 @admin.register(TicketParticipante)
-class TicketParticipanteAdmin(admin.ModelAdmin):
+class TicketParticipanteAdmin(SoloAdministradorTicketsMixin, admin.ModelAdmin):
     list_display = ['ticket', 'usuario', 'rol', 'agregado_en']
     list_filter = ['rol']
     search_fields = ['ticket__codigo', 'usuario__nombre', 'usuario__email']
 
 
 @admin.register(TicketEnlaceConsulta)
-class TicketEnlaceConsultaAdmin(admin.ModelAdmin):
+class TicketEnlaceConsultaAdmin(SoloAdministradorTicketsMixin, admin.ModelAdmin):
     list_display = ['ticket', 'token', 'creado_por', 'activo', 'expira_en', 'created_at']
     list_filter = ['activo', 'created_at']
     search_fields = ['ticket__codigo', 'token', 'creado_por__email']
@@ -101,7 +120,7 @@ class TicketEnlaceConsultaAdmin(admin.ModelAdmin):
 
 
 @admin.register(Notificacion)
-class NotificacionAdmin(admin.ModelAdmin):
+class NotificacionAdmin(SoloAdministradorTicketsMixin, admin.ModelAdmin):
     list_display = ['usuario', 'ticket', 'tipo', 'leida', 'created_at']
     list_filter = ['tipo', 'leida', 'created_at']
     search_fields = ['usuario__email', 'ticket__codigo', 'texto']
@@ -123,7 +142,7 @@ class AdjuntoBorradorInline(admin.TabularInline):
 
 
 @admin.register(BorradorTicket)
-class BorradorTicketAdmin(admin.ModelAdmin):
+class BorradorTicketAdmin(SoloAdministradorTicketsMixin, admin.ModelAdmin):
     list_display = ['id', 'usuario', 'version', 'updated_at', 'created_at']
     search_fields = ['usuario__email', 'usuario__nombre']
     readonly_fields = ['id', 'created_at', 'updated_at']

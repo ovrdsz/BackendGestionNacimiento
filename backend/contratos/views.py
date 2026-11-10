@@ -2,11 +2,12 @@ from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import generics, status
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import BasePermission, IsAuthenticated, SAFE_METHODS
 from rest_framework.response import Response
 from drf_spectacular.utils import extend_schema, OpenApiParameter, OpenApiTypes
 
 from usuarios.models import RolUsuario
+from usuarios.acceso import empresa_supervisor_id
 from .models import Empresa, Supervisor, Contrato, OrdenCompra
 from .serializers import (
     EmpresaSerializer,
@@ -17,24 +18,35 @@ from .serializers import (
 )
 
 
+class SupervisorSoloLectura(BasePermission):
+    def has_permission(self, request, view):
+        return request.user.rol != RolUsuario.SUPERVISOR_EMPRESA or request.method in SAFE_METHODS
+
+
 @extend_schema(summary="Listar y crear empresas contratistas")
 class EmpresaListCreateView(generics.ListCreateAPIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, SupervisorSoloLectura]
     serializer_class = EmpresaSerializer
     pagination_class = None
 
     def get_queryset(self):
         user = self.request.user
-        if user.rol == RolUsuario.SUPERVISOR_EMPRESA and user.empresa_asignada:
-            return Empresa.objects.filter(pk=user.empresa_asignada.id)
+        if user.rol == RolUsuario.SUPERVISOR_EMPRESA:
+            return Empresa.objects.filter(pk=empresa_supervisor_id(user))
         return Empresa.objects.filter(activo=True).order_by('nombre')
 
 
 @extend_schema(summary="Detalle y edición de empresa")
 class EmpresaDetailView(generics.RetrieveUpdateAPIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, SupervisorSoloLectura]
     serializer_class = EmpresaSerializer
     queryset = Empresa.objects.all()
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        if self.request.user.rol == RolUsuario.SUPERVISOR_EMPRESA:
+            return qs.filter(pk=empresa_supervisor_id(self.request.user))
+        return qs
 
 
 @extend_schema(summary="Listar supervisores de terreno")
@@ -46,8 +58,8 @@ class SupervisorListView(generics.ListAPIView):
     def get_queryset(self):
         user = self.request.user
         qs = Supervisor.objects.select_related('usuario', 'empresa', 'area').filter(activo=True)
-        if user.rol == RolUsuario.SUPERVISOR_EMPRESA and user.empresa_asignada:
-            return qs.filter(empresa=user.empresa_asignada)
+        if user.rol == RolUsuario.SUPERVISOR_EMPRESA:
+            qs = qs.filter(empresa_id=empresa_supervisor_id(user))
         empresa_id = self.request.query_params.get('empresa_id')
         if empresa_id:
             qs = qs.filter(empresa_id=empresa_id)
@@ -56,7 +68,7 @@ class SupervisorListView(generics.ListAPIView):
 
 @extend_schema(summary="Listar y registrar contratos")
 class ContratoListCreateView(generics.ListCreateAPIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, SupervisorSoloLectura]
     pagination_class = None
 
     def get_serializer_class(self):
@@ -71,8 +83,7 @@ class ContratoListCreateView(generics.ListCreateAPIView):
         ).prefetch_related('ordenes_compra')
 
         if user.rol == RolUsuario.SUPERVISOR_EMPRESA:
-            # Los supervisores sólo deben ver los contratos a los cuales están asignados
-            return qs.filter(supervisor__usuario=user).order_by('-fecha_inicio')
+            qs = qs.filter(empresa_id=empresa_supervisor_id(user))
 
         empresa_id = self.request.query_params.get('empresa_id')
         if empresa_id:
@@ -95,7 +106,7 @@ class ContratoListCreateView(generics.ListCreateAPIView):
 
 @extend_schema(summary="Obtener o actualizar contrato por ID o código")
 class ContratoDetailView(generics.RetrieveUpdateAPIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, SupervisorSoloLectura]
     serializer_class = ContratoDetailSerializer
 
     def get_queryset(self):
@@ -104,7 +115,7 @@ class ContratoDetailView(generics.RetrieveUpdateAPIView):
             'empresa', 'supervisor', 'supervisor__usuario'
         ).prefetch_related('ordenes_compra')
         if user.rol == RolUsuario.SUPERVISOR_EMPRESA:
-            return qs.filter(supervisor__usuario=user)
+            return qs.filter(empresa_id=empresa_supervisor_id(user))
         return qs
 
     def get_object(self):
@@ -117,15 +128,18 @@ class ContratoDetailView(generics.RetrieveUpdateAPIView):
 
 @extend_schema(summary="Listar y crear órdenes de compra para un contrato")
 class OrdenCompraListCreateView(generics.ListCreateAPIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, SupervisorSoloLectura]
     serializer_class = OrdenCompraSerializer
     pagination_class = None
 
     def get_contrato(self):
         identificador = self.kwargs.get('contrato_id') or self.kwargs.get('identificador')
+        qs = Contrato.objects.all()
+        if self.request.user.rol == RolUsuario.SUPERVISOR_EMPRESA:
+            qs = qs.filter(empresa_id=empresa_supervisor_id(self.request.user))
         if str(identificador).isdigit():
-            return get_object_or_404(Contrato, pk=int(identificador))
-        return get_object_or_404(Contrato, codigo__iexact=identificador)
+            return get_object_or_404(qs, pk=int(identificador))
+        return get_object_or_404(qs, codigo__iexact=identificador)
 
     def get_queryset(self):
         contrato = self.get_contrato()
@@ -138,9 +152,12 @@ class OrdenCompraListCreateView(generics.ListCreateAPIView):
 
 @extend_schema(summary="Actualizar estado o monto de orden de compra")
 class OrdenCompraDetailView(generics.RetrieveUpdateAPIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, SupervisorSoloLectura]
     serializer_class = OrdenCompraSerializer
 
     def get_queryset(self):
         contrato_id = self.kwargs.get('contrato_id')
-        return OrdenCompra.objects.filter(contrato_id=contrato_id)
+        qs = OrdenCompra.objects.filter(contrato_id=contrato_id)
+        if self.request.user.rol == RolUsuario.SUPERVISOR_EMPRESA:
+            qs = qs.filter(contrato__empresa_id=empresa_supervisor_id(self.request.user))
+        return qs

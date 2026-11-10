@@ -21,6 +21,10 @@ from .models import (
     TicketEnlaceConsulta,
     Notificacion,
 )
+from .acceso import (
+    es_administrador, obtener_ticket_visible, tickets_visibles,
+    validar_area_creacion,
+)
 from .serializers import (
     TicketListSerializer,
     TicketDetailSerializer,
@@ -46,23 +50,6 @@ class StandardResultsPagination(PageNumberPagination):
     page_size = 10
     page_size_query_param = 'page_size'
     max_page_size = 200
-
-
-def obtener_ticket_por_codigo_o_id(identificador: str) -> Ticket:
-    """Busca un ticket por su código visible (ej: FIS-2026-0001) o por su ID numérico."""
-    if identificador.isdigit():
-        return get_object_or_404(
-            Ticket.objects.select_related(
-                'empresa', 'area', 'supervisor', 'supervisor__usuario', 'contrato', 'prioridad', 'creado_por'
-            ),
-            pk=int(identificador),
-        )
-    return get_object_or_404(
-        Ticket.objects.select_related(
-            'empresa', 'area', 'supervisor', 'supervisor__usuario', 'contrato', 'prioridad', 'creado_por'
-        ),
-        codigo__iexact=identificador,
-    )
 
 
 class TicketListCreateView(APIView):
@@ -102,17 +89,7 @@ class TicketListCreateView(APIView):
             .order_by('-fecha_creacion')
         )
 
-        # Regla de seguridad por rol
-        if user.rol == RolUsuario.SUPERVISOR_EMPRESA:
-            # Los supervisores sólo ven tickets asociados a sus contratos o asignados a ellos
-            queryset = queryset.filter(
-                Q(supervisor__usuario=user) | Q(contrato__supervisor__usuario=user),
-                es_borrador=False,
-            ).distinct()
-        else:
-            # Usuarios municipales no ven borradores ajenos salvo que sean propios o superusuarios
-            if not user.is_staff and user.rol != RolUsuario.ADMINISTRADOR:
-                queryset = queryset.filter(Q(es_borrador=False) | Q(creado_por=user))
+        queryset = tickets_visibles(user, queryset)
 
         # Filtros de búsqueda
         q = request.query_params.get('q') or request.query_params.get('search')
@@ -288,14 +265,16 @@ class TicketListCreateView(APIView):
         # 4. Resolver Área
         area = None
         if val.get('area_id'):
-            area = Area.objects.filter(pk=val['area_id']).first()
+            area = Area.objects.filter(pk=val['area_id'], activo=True).first()
         elif val.get('area'):
-            area = Area.objects.filter(
-                Q(nombre__iexact=val['area']) | Q(nombre__icontains=val['area'])
-            ).first()
-
-        if not area:
-            area = Area.objects.first()
+            area = Area.objects.filter(nombre__iexact=val['area'], activo=True).first()
+        elif es_administrador(user):
+            area = Area.objects.filter(activo=True).first()
+        else:
+            area = user.area
+        validar_area_creacion(user, area)
+        if area is None:
+            return Response({'area': 'Selecciona un área municipal activa válida.'}, status=status.HTTP_400_BAD_REQUEST)
 
         # 5. Resolver Prioridad
         p_str = val['prioridad'].replace('_', ' ').strip()
@@ -351,19 +330,7 @@ class TicketDetailView(APIView):
         responses={200: TicketDetailSerializer},
     )
     def get(self, request, codigo):
-        ticket = obtener_ticket_por_codigo_o_id(codigo)
-        user = request.user
-
-        # Control de acceso por rol
-        if user.rol == RolUsuario.SUPERVISOR_EMPRESA:
-            es_su_ticket = (
-                (ticket.supervisor and ticket.supervisor.usuario == user)
-                or (ticket.contrato and ticket.contrato.supervisor and ticket.contrato.supervisor.usuario == user)
-            )
-            if not es_su_ticket:
-                return Response({"detail": "No tienes acceso a este ticket."}, status=status.HTTP_403_FORBIDDEN)
-            if ticket.es_borrador:
-                return Response({"detail": "Ticket no encontrado."}, status=status.HTTP_404_NOT_FOUND)
+        ticket = obtener_ticket_visible(request.user, codigo)
 
         serializer = TicketDetailSerializer(ticket, context={'request': request})
         return Response(serializer.data)
@@ -379,17 +346,8 @@ class TicketActuacionesView(APIView):
         responses={201: ActuacionSerializer},
     )
     def post(self, request, codigo):
-        ticket = obtener_ticket_por_codigo_o_id(codigo)
+        ticket = obtener_ticket_visible(request.user, codigo)
         user = request.user
-
-        # Control de acceso empresa
-        if user.rol == RolUsuario.SUPERVISOR_EMPRESA:
-            es_su_ticket = (
-                (ticket.supervisor and ticket.supervisor.usuario == user)
-                or (ticket.contrato and ticket.contrato.supervisor and ticket.contrato.supervisor.usuario == user)
-            )
-            if not es_su_ticket:
-                return Response({"detail": "No tienes permiso para interactuar con este ticket."}, status=status.HTTP_403_FORBIDDEN)
 
         tipo = request.data.get('tipo')
         if not tipo:
@@ -427,7 +385,7 @@ class ConformidadTicketView(APIView):
         responses={200: ActuacionSerializer},
     )
     def post(self, request, codigo):
-        ticket = obtener_ticket_por_codigo_o_id(codigo)
+        ticket = obtener_ticket_visible(request.user, codigo)
         texto = request.data.get('texto') or request.data.get('comment') or "Conformidad técnica otorgada."
         archivos = request.FILES.getlist('fotos')
 
@@ -452,7 +410,7 @@ class CerrarTicketView(APIView):
         responses={200: ActuacionSerializer},
     )
     def post(self, request, codigo):
-        ticket = obtener_ticket_por_codigo_o_id(codigo)
+        ticket = obtener_ticket_visible(request.user, codigo)
         texto = request.data.get('texto') or request.data.get('comment') or "Ticket cerrado formalmente."
         archivos = request.FILES.getlist('fotos')
 
@@ -477,7 +435,7 @@ class ReabrirTicketView(APIView):
         responses={200: ActuacionSerializer},
     )
     def post(self, request, codigo):
-        ticket = obtener_ticket_por_codigo_o_id(codigo)
+        ticket = obtener_ticket_visible(request.user, codigo)
         texto = request.data.get('texto') or request.data.get('reason') or "Reapertura de ticket solicitada."
 
         actuacion = registrar_actuacion_servicio(
@@ -508,14 +466,7 @@ class ActuacionesRecientesListView(APIView):
             .order_by('-created_at')
         )
 
-        if user.rol == RolUsuario.SUPERVISOR_EMPRESA:
-            queryset = queryset.filter(
-                Q(ticket__supervisor__usuario=user) | Q(ticket__contrato__supervisor__usuario=user),
-                ticket__es_borrador=False,
-            ).distinct()
-        else:
-            if not user.is_staff and user.rol != RolUsuario.ADMINISTRADOR:
-                queryset = queryset.filter(Q(ticket__es_borrador=False) | Q(ticket__creado_por=user))
+        queryset = queryset.filter(ticket__in=tickets_visibles(user))
 
         paginator = self.pagination_class()
         page = paginator.paginate_queryset(queryset, request)
@@ -538,7 +489,7 @@ class GenerarEnlaceConsultaView(APIView):
                 {"detail": "Los supervisores de empresa no pueden generar enlaces públicos."},
                 status=status.HTTP_403_FORBIDDEN,
             )
-        ticket = obtener_ticket_por_codigo_o_id(codigo)
+        ticket = obtener_ticket_visible(user, codigo)
         enlace = generar_enlace_consulta_servicio(ticket, user)
         return Response({"token": enlace.token}, status=status.HTTP_200_OK)
 
@@ -571,7 +522,7 @@ class ConsultaPublicaTicketView(APIView):
             if ticket.es_borrador:
                 return Response({"detail": "Ticket no disponible para consulta pública."}, status=status.HTTP_404_NOT_FOUND)
 
-            serializer = TicketDetailSerializer(ticket, context={'request': request})
+            serializer = TicketDetailSerializer(ticket, context={'request': request, 'consulta_publica': True})
             datos = serializer.data
             enlace.activo = False
             enlace.save(update_fields=['activo'])
@@ -592,7 +543,9 @@ class NotificacionesListView(APIView):
     )
     def get(self, request):
         user = request.user
-        qs = Notificacion.objects.filter(usuario=user).select_related('ticket').order_by('-created_at')
+        qs = Notificacion.objects.filter(
+            usuario=user, ticket__in=tickets_visibles(user),
+        ).select_related('ticket').order_by('-created_at')
 
         no_leidas = qs.filter(leida=False).count()
         try:
@@ -628,7 +581,7 @@ class MarcarNotificacionesLeidasView(APIView):
         user = request.user
         ids = request.data.get('ids')
 
-        qs = Notificacion.objects.filter(usuario=user, leida=False)
+        qs = Notificacion.objects.filter(usuario=user, leida=False, ticket__in=tickets_visibles(user))
         if ids and isinstance(ids, list):
             qs = qs.filter(id__in=ids)
 
@@ -655,10 +608,7 @@ class ReporteTicketsView(APIView):
             .order_by('-fecha_creacion')
         )
 
-        if user.rol == RolUsuario.SUPERVISOR_EMPRESA:
-            queryset = queryset.filter(
-                Q(supervisor__usuario=user) | Q(contrato__supervisor__usuario=user)
-            ).distinct()
+        queryset = tickets_visibles(user, queryset)
 
         empresa = request.query_params.get('empresa')
         if empresa:

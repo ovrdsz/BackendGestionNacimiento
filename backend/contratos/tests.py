@@ -137,6 +137,7 @@ class ContratoAPITestCase(APITestCase):
             "/api/contratos/",
             {
                 "codigo": "CT-VIGENTE-2",
+                "activo": True,
                 "nombre": "Contrato Vigente 2",
                 "empresa_rut": self.empresa.rut,
                 "fecha_inicio": hoy.isoformat(),
@@ -174,7 +175,7 @@ class ContratoAPITestCase(APITestCase):
         )
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
 
-    def test_supervisor_solo_ve_sus_contratos(self):
+    def test_supervisor_ve_contratos_de_toda_su_empresa(self):
         area = Area.objects.create(nombre="Obras")
         u_sup1 = Usuario.objects.create_user(
             email="sup1@test.cl", password="pass", nombre="Sup 1", rut="11.111.111-2", rol=RolUsuario.SUPERVISOR_EMPRESA
@@ -201,4 +202,4 @@ class ContratoAPITestCase(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         codigos = [c["codigo"] for c in response.data]
         self.assertIn("CT-SUP1", codigos)
-        self.assertNotIn("CT-SUP2", codigos)
+        self.assertIn("CT-SUP2", codigos)

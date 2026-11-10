@@ -1,0 +1,336 @@
+from datetime import timedelta
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from django.contrib import admin
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import RequestFactory, override_settings
+from django.utils import timezone
+from rest_framework.exceptions import PermissionDenied
+from rest_framework.test import APITestCase
+
+from configuracion.models import Area, Prioridad
+from contratos.models import Empresa, Supervisor, Contrato, OrdenCompra
+from usuarios.models import Usuario, RolUsuario
+from .models import (
+    Ticket, TicketActuacion, TicketAdjunto, TicketParticipante,
+    Notificacion, EstadoTicket, TipoActuacion, TipoAdjunto,
+    BorradorTicket, FotoBorrador,
+)
+from .servicios import registrar_actuacion_servicio, notificar_evento_servicio
+
+
+@override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
+class AccesoTicketsTests(APITestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.obras = Area.objects.create(nombre='Obras')
+        cls.transito = Area.objects.create(nombre='Tránsito')
+        cls.prioridad = Prioridad.objects.create(nombre='Normal', dias_habiles=5)
+        cls.empresa = Empresa.objects.create(rut='76123456-7', nombre='Empresa Uno')
+        cls.otra_empresa = Empresa.objects.create(rut='77123456-8', nombre='Empresa Dos')
+
+        def usuario(nombre, rol, area=None, **atributos):
+            return Usuario.objects.create_user(
+                email=f'{nombre}@test.cl', nombre=nombre, rol=rol, area=area, **atributos,
+            )
+
+        cls.admin = usuario('admin', RolUsuario.ADMINISTRADOR)
+        cls.creador = usuario('creador', RolUsuario.USUARIO_MUNICIPAL, cls.obras, is_staff=True)
+        cls.colega = usuario('colega', RolUsuario.USUARIO_MUNICIPAL, cls.obras)
+        cls.otro_creador = usuario('otro', RolUsuario.USUARIO_MUNICIPAL, cls.transito)
+        cls.director = usuario('director', RolUsuario.DIRECTOR, cls.obras, is_staff=True)
+        cls.sin_area = usuario('sin-area', RolUsuario.DIRECTOR, is_staff=True, is_superuser=True)
+        cls.sup1 = usuario('sup1', RolUsuario.SUPERVISOR_EMPRESA)
+        cls.sup2 = usuario('sup2', RolUsuario.SUPERVISOR_EMPRESA)
+        cls.sup_otra = usuario('sup-otra', RolUsuario.SUPERVISOR_EMPRESA)
+        cls.sin_perfil = usuario('sin-perfil', RolUsuario.SUPERVISOR_EMPRESA)
+        cls.perfil1 = Supervisor.objects.create(usuario=cls.sup1, empresa=cls.empresa)
+        cls.perfil2 = Supervisor.objects.create(usuario=cls.sup2, empresa=cls.empresa)
+        cls.perfil_otra = Supervisor.objects.create(usuario=cls.sup_otra, empresa=cls.otra_empresa)
+        hoy = timezone.localdate()
+        cls.contrato = Contrato.objects.create(
+            codigo='CT-UNO', nombre='Contrato Uno', empresa=cls.empresa, supervisor=cls.perfil1,
+            fecha_inicio=hoy - timedelta(days=5), fecha_termino=hoy + timedelta(days=30),
+        )
+        cls.otro_contrato = Contrato.objects.create(
+            codigo='CT-DOS', nombre='Contrato Dos', empresa=cls.otra_empresa, supervisor=cls.perfil_otra,
+            fecha_inicio=hoy - timedelta(days=5), fecha_termino=hoy + timedelta(days=30),
+        )
+        cls.orden = OrdenCompra.objects.create(
+            contrato=cls.otro_contrato, codigo='OC-DOS', monto=100, fecha=hoy,
+        )
+
+        def ticket(numero, area, creador, contrato, supervisor):
+            registro = Ticket.objects.create(
+                codigo=f'FIS-2026-{numero:04d}', numero=numero, anio=2026,
+                empresa=contrato.empresa, area=area, creado_por=creador,
+                contrato=contrato, supervisor=supervisor, prioridad=cls.prioridad,
+                descripcion=f'Observación {numero}', fecha_observacion=hoy,
+                plazo_dias_habiles=5, fecha_vencimiento=hoy + timedelta(days=7),
+            )
+            TicketActuacion.objects.create(
+                ticket=registro, usuario=creador, tipo=TipoActuacion.CREACION,
+                contenido=registro.descripcion, estado_nuevo=EstadoTicket.ABIERTO,
+            )
+            return registro
+
+        cls.t1 = ticket(1, cls.obras, cls.creador, cls.contrato, cls.perfil1)
+        cls.t2 = ticket(2, cls.transito, cls.otro_creador, cls.contrato, cls.perfil2)
+        cls.t3 = ticket(3, cls.obras, cls.creador, cls.otro_contrato, cls.perfil_otra)
+        cls.t4 = ticket(4, cls.transito, cls.otro_creador, cls.otro_contrato, cls.perfil_otra)
+
+    def test_listados_y_reportes_respetan_area_y_empresa(self):
+        casos = (
+            (self.creador, {self.t1.codigo, self.t3.codigo}),
+            (self.director, {self.t1.codigo, self.t3.codigo}),
+            (self.sup2, {self.t1.codigo, self.t2.codigo}),
+            (self.sin_area, set()), (self.sin_perfil, set()),
+            (self.admin, {self.t1.codigo, self.t2.codigo, self.t3.codigo, self.t4.codigo}),
+        )
+        for usuario, esperados in casos:
+            self.client.force_authenticate(usuario)
+            for ruta in ('/api/tickets/', '/api/v1/tickets/', '/api/tickets/reporte/?alcance=detalle', '/api/actuaciones/'):
+                with self.subTest(usuario=usuario.nombre, ruta=ruta):
+                    respuesta = self.client.get(ruta)
+                    self.assertEqual(respuesta.status_code, 200)
+                    resultados = respuesta.data['results']
+                    codigos = {
+                        fila['ticket']['codigo'] if 'ticket' in fila else fila['codigo']
+                        for fila in resultados
+                    }
+                    self.assertEqual(codigos, esperados)
+
+    def test_dashboard_no_filtra_datos_de_otra_area_o_empresa(self):
+        for usuario, esperados in (
+            (self.director, {self.t1.codigo, self.t3.codigo}),
+            (self.sup2, {self.t1.codigo, self.t2.codigo}),
+            (self.sin_perfil, set()), (self.sin_area, set()),
+        ):
+            self.client.force_authenticate(usuario)
+            for ruta in ('/api/dashboard/', '/api/tickets/resumen/'):
+                with self.subTest(usuario=usuario.nombre, ruta=ruta):
+                    respuesta = self.client.get(ruta)
+                    self.assertEqual(respuesta.status_code, 200)
+                    self.assertEqual(respuesta.data['total'], len(esperados))
+                    self.assertEqual({t['codigo'] for t in respuesta.data['proximos_vencer']}, esperados)
+                    self.assertEqual({a['ticket']['codigo'] for a in respuesta.data['actividad_reciente']}, esperados)
+
+    def test_filtros_no_amplian_el_alcance(self):
+        for usuario, filtros in (
+            (self.creador, {'area_id': self.transito.pk}),
+            (self.sup2, {'empresa': self.otra_empresa.rut}),
+        ):
+            self.client.force_authenticate(usuario)
+            for ruta in ('/api/tickets/', '/api/tickets/reporte/', '/api/dashboard/'):
+                with self.subTest(usuario=usuario.nombre, ruta=ruta):
+                    # El reporte acepta el nombre del área como filtro.
+                    params = {'area': self.transito.nombre} if 'area_id' in filtros and 'reporte' in ruta else filtros
+                    respuesta = self.client.get(ruta, params)
+                    self.assertEqual(respuesta.status_code, 200)
+                    self.assertEqual(respuesta.data.get('count', respuesta.data.get('total')), 0)
+
+    def test_detalle_y_acciones_ajenos_no_son_accesibles_por_codigo_o_id(self):
+        actuaciones = TicketActuacion.objects.count()
+        for usuario, ajeno in ((self.creador, self.t2), (self.sup2, self.t3), (self.sin_area, self.t1)):
+            self.client.force_authenticate(usuario)
+            for identificador in (ajeno.codigo, str(ajeno.pk)):
+                with self.subTest(usuario=usuario.nombre, identificador=identificador):
+                    self.assertEqual(self.client.get(f'/api/tickets/{identificador}/').status_code, 404)
+                    for accion in ('actuaciones', 'conformidad', 'conformity', 'cerrar', 'close', 'reabrir', 'reopen'):
+                        respuesta = self.client.post(f'/api/tickets/{identificador}/{accion}/', {
+                            'tipo': 'COMENTARIO', 'texto': 'Intento ajeno',
+                        })
+                        self.assertEqual(respuesta.status_code, 404, accion)
+        self.assertEqual(TicketActuacion.objects.count(), actuaciones)
+        self.t2.refresh_from_db()
+        self.assertEqual(self.t2.estado, EstadoTicket.ABIERTO)
+
+    def test_supervisor_no_asignado_responde_por_su_empresa(self):
+        self.client.force_authenticate(self.sup2)
+        self.assertTrue(self.client.get(f'/api/tickets/{self.t1.codigo}/').data['puede_participar'])
+        respuesta = self.client.post(f'/api/tickets/{self.t1.codigo}/actuaciones/', {
+            'tipo': 'RESPUESTA', 'texto': 'Responde otro supervisor de la empresa',
+        })
+        self.assertEqual(respuesta.status_code, 201)
+        self.assertEqual(respuesta.data['autor']['id'], self.sup2.pk)
+        self.t1.refresh_from_db()
+        self.assertEqual(self.t1.estado, EstadoTicket.RESPONDIDO)
+
+    def test_colega_puede_ver_pero_solo_creador_director_y_admin_intervienen(self):
+        self.client.force_authenticate(self.colega)
+        self.assertFalse(self.client.get(f'/api/tickets/{self.t1.codigo}/').data['puede_participar'])
+        self.assertEqual(self.client.post(f'/api/tickets/{self.t1.codigo}/actuaciones/', {
+            'tipo': 'COMENTARIO', 'texto': 'No autorizado',
+        }).status_code, 403)
+        for usuario in (self.creador, self.director, self.admin):
+            self.client.force_authenticate(usuario)
+            respuesta = self.client.post(f'/api/tickets/{self.t1.codigo}/actuaciones/', {
+                'tipo': 'COMENTARIO', 'texto': 'Comentario autorizado',
+            })
+            self.assertEqual(respuesta.status_code, 201)
+
+    def test_servicio_tambien_rechaza_participantes_fuera_de_alcance(self):
+        for usuario in (self.otro_creador, self.sup_otra, self.colega):
+            with self.subTest(usuario=usuario.nombre), self.assertRaises(PermissionDenied):
+                registrar_actuacion_servicio(self.t1, usuario, 'COMENTARIO', 'Intento directo')
+
+    def test_supervisor_no_puede_registrar_conformidad_aunque_ya_este_conforme(self):
+        self.t1.estado = EstadoTicket.SUBSANADO_CONFORME
+        self.t1.save()
+        self.client.force_authenticate(self.sup2)
+        respuesta = self.client.post(f'/api/tickets/{self.t1.codigo}/actuaciones/', {
+            'tipo': 'CONFORMIDAD', 'texto': 'No corresponde al supervisor',
+        })
+        self.assertEqual(respuesta.status_code, 403)
+        self.assertFalse(self.t1.actuaciones.filter(tipo=TipoActuacion.CONFORMIDAD).exists())
+
+    def test_creacion_no_permite_otra_area_ni_cuentas_sin_area(self):
+        datos = {
+            'empresa_id': self.empresa.pk, 'prioridad': 'Normal',
+            'fecha_observacion': timezone.localdate().isoformat(), 'descripcion': 'Nueva observación',
+            'area_id': self.transito.pk,
+        }
+        self.client.force_authenticate(self.creador)
+        self.assertEqual(self.client.post('/api/tickets/', datos).status_code, 403)
+        datos.pop('area_id')
+        respuesta = self.client.post('/api/tickets/', datos)
+        self.assertEqual(respuesta.status_code, 201)
+        self.assertEqual(Ticket.objects.get(pk=respuesta.data['id']).area, self.obras)
+        self.client.force_authenticate(self.sin_area)
+        self.assertEqual(self.client.post('/api/tickets/', datos).status_code, 403)
+
+    def test_area_inactiva_no_concede_acceso(self):
+        self.obras.activo = False
+        self.obras.save()
+        self.creador.refresh_from_db()
+        self.client.force_authenticate(self.creador)
+        self.assertEqual(self.client.get('/api/tickets/').data['count'], 0)
+        self.assertEqual(self.client.get(f'/api/tickets/{self.t1.codigo}/').status_code, 404)
+
+    def test_borradores_solo_autor_y_administrador(self):
+        self.t1.es_borrador = True
+        self.t1.save()
+        for usuario, esperado in ((self.creador, 200), (self.admin, 200), (self.colega, 404), (self.director, 404), (self.sup2, 404)):
+            self.client.force_authenticate(usuario)
+            self.assertEqual(self.client.get(f'/api/tickets/{self.t1.codigo}/').status_code, esperado)
+
+    def test_reasignacion_revoca_acceso_y_notificaciones_antiguas(self):
+        TicketParticipante.objects.create(ticket=self.t1, usuario=self.creador, rol='creador')
+        notificacion = Notificacion.objects.create(usuario=self.creador, ticket=self.t1, tipo='comentario', texto='Anterior')
+        self.creador.area = self.transito
+        self.creador.save()
+        self.client.force_authenticate(self.creador)
+        self.assertEqual(self.client.get(f'/api/tickets/{self.t1.codigo}/').status_code, 404)
+        self.assertEqual(self.client.get('/api/notificaciones/').data['no_leidas'], 0)
+        self.client.post('/api/notificaciones/marcar-leidas/', {'ids': [notificacion.pk]}, format='json')
+        notificacion.refresh_from_db()
+        self.assertFalse(notificacion.leida)
+        Notificacion.objects.filter(usuario=self.creador).delete()
+        notificar_evento_servicio(self.t1, 'comentario', 'Nuevo evento')
+        self.assertFalse(Notificacion.objects.filter(usuario=self.creador).exists())
+
+    def test_supervisor_reasignado_o_inactivo_no_conserva_acceso(self):
+        self.perfil2.empresa = self.otra_empresa
+        self.perfil2.save()
+        self.sup2.refresh_from_db()
+        self.client.force_authenticate(self.sup2)
+        self.assertEqual(self.client.get(f'/api/tickets/{self.t1.codigo}/').status_code, 404)
+        self.assertEqual(self.client.get(f'/api/tickets/{self.t3.codigo}/').status_code, 200)
+        self.perfil2.activo = False
+        self.perfil2.save()
+        self.sup2.refresh_from_db()
+        self.assertEqual(self.client.get('/api/tickets/').data['count'], 0)
+
+    def test_catalogo_areas_respeta_alcance_y_staff_no_permite_modificarlo(self):
+        self.client.force_authenticate(self.creador)
+        self.assertEqual([a['id'] for a in self.client.get('/api/configuracion/areas/').data], [self.obras.pk])
+        self.assertEqual(self.client.get(f'/api/configuracion/areas/{self.transito.pk}/').status_code, 404)
+        self.assertEqual(self.client.patch(f'/api/configuracion/areas/{self.obras.pk}/', {'nombre': 'Cambio'}).status_code, 403)
+        self.client.force_authenticate(self.sin_perfil)
+        self.assertEqual(self.client.get('/api/configuracion/areas/').data, [])
+
+    def test_supervisores_ven_contratos_y_ordenes_solo_de_su_empresa(self):
+        otro = Contrato.objects.create(
+            codigo='CT-UNO-ANTERIOR', nombre='Contrato anterior', empresa=self.empresa,
+            supervisor=self.perfil2, fecha_inicio=timezone.localdate() - timedelta(days=90),
+            fecha_termino=timezone.localdate() - timedelta(days=60),
+        )
+        self.client.force_authenticate(self.sup1)
+        self.assertEqual({c['codigo'] for c in self.client.get('/api/contratos/').data}, {self.contrato.codigo, otro.codigo})
+        self.assertEqual(self.client.get(f'/api/contratos/{otro.codigo}/').status_code, 200)
+        for ruta in (
+            f'/api/contratos/{self.otro_contrato.codigo}/',
+            f'/api/contratos/{self.otro_contrato.pk}/ordenes-compra/',
+            f'/api/contratos/{self.otro_contrato.pk}/ordenes-compra/{self.orden.pk}/',
+            f'/api/empresas/{self.otra_empresa.pk}/',
+        ):
+            self.assertEqual(self.client.get(ruta).status_code, 404, ruta)
+        self.assertEqual(self.client.patch(f'/api/contratos/{self.contrato.codigo}/', {'nombre': 'Cambio'}).status_code, 403)
+        self.client.force_authenticate(self.sin_perfil)
+        for ruta in ('/api/contratos/', '/api/auth/empresas/', '/api/auth/supervisores/'):
+            self.assertEqual(self.client.get(ruta).data, [], ruta)
+
+    @patch('tickets.dashboard_views.generar_pdf_listado_tickets', return_value=b'%PDF-reporte')
+    @patch('tickets.dashboard_views.generar_pdf_timeline_ticket', return_value=b'%PDF-expediente')
+    def test_pdfs_respetan_el_mismo_alcance(self, timeline, listado):
+        self.client.force_authenticate(self.creador)
+        self.assertEqual(self.client.get(f'/api/tickets/{self.t2.codigo}/timeline.pdf').status_code, 404)
+        timeline.assert_not_called()
+        self.assertEqual(self.client.get(f'/api/tickets/{self.t1.codigo}/timeline.pdf').status_code, 200)
+        self.assertEqual(self.client.get('/api/reportes/tickets.pdf').status_code, 200)
+        self.assertEqual(set(listado.call_args.kwargs['tickets_qs'].values_list('pk', flat=True)), {self.t1.pk, self.t3.pk})
+
+    def test_enlaces_publicos_solo_director_del_area_o_admin(self):
+        self.client.force_authenticate(self.director)
+        self.assertEqual(self.client.post(f'/api/tickets/{self.t2.codigo}/enlace-consulta/').status_code, 404)
+        self.assertEqual(self.client.post(f'/api/tickets/{self.t1.codigo}/enlace-consulta/').status_code, 200)
+        self.client.force_authenticate(self.creador)
+        self.assertEqual(self.client.post(f'/api/tickets/{self.t1.codigo}/enlace-consulta/').status_code, 403)
+
+    def test_archivos_privados_y_consulta_publica_firmada(self):
+        with TemporaryDirectory() as directorio, override_settings(MEDIA_ROOT=directorio):
+            adjunto = TicketAdjunto.objects.create(
+                ticket=self.t1, tipo=TipoAdjunto.FOTOGRAFIA, nombre_archivo='evidencia.png',
+                subido_por=self.creador,
+                archivo=SimpleUploadedFile('evidencia.png', b'imagen'),
+            )
+            ruta = adjunto.archivo.url
+            for usuario, esperado in ((self.creador, 200), (self.sup2, 200), (self.otro_creador, 404), (None, 404)):
+                self.client.force_authenticate(usuario)
+                respuesta = self.client.get(ruta)
+                self.assertEqual(respuesta.status_code, esperado)
+                respuesta.close()
+
+            self.client.force_authenticate(self.admin)
+            token = self.client.post(f'/api/tickets/{self.t1.codigo}/enlace-consulta/').data['token']
+            self.client.force_authenticate(None)
+            consulta = self.client.get(f'/api/consulta/{token}/')
+            self.assertEqual(consulta.status_code, 200)
+            url_publica = consulta.data['fotos'][0]['archivo']
+            self.assertIn('?acceso=', url_publica)
+            respuesta = self.client.get(url_publica)
+            self.assertEqual(respuesta.status_code, 200)
+            respuesta.close()
+            self.assertEqual(self.client.get(f'/api/consulta/{token}/').status_code, 404)
+            self.assertEqual(self.client.get(f'{ruta}?acceso=firma-invalida').status_code, 404)
+            with patch('django.core.signing.time.time', return_value=timezone.now().timestamp() + 901):
+                self.assertEqual(self.client.get(url_publica).status_code, 404)
+
+    def test_archivos_borrador_solo_propietario_y_admin(self):
+        with TemporaryDirectory() as directorio, override_settings(MEDIA_ROOT=directorio):
+            borrador = BorradorTicket.objects.create(usuario=self.creador, datos={})
+            foto = FotoBorrador.objects.create(
+                borrador=borrador, nombre_original='borrador.png', tamano=4,
+                archivo=SimpleUploadedFile('borrador.png', b'foto'),
+            )
+            for usuario, esperado in ((self.creador, 200), (self.admin, 200), (self.colega, 404), (None, 404)):
+                self.client.force_authenticate(usuario)
+                respuesta = self.client.get(foto.archivo.url)
+                self.assertEqual(respuesta.status_code, esperado)
+                respuesta.close()
+
+    def test_staff_sin_rol_administrador_no_elude_alcance_en_django_admin(self):
+        request = RequestFactory().get('/admin/tickets/ticket/')
+        request.user = self.sin_area
+        self.assertFalse(admin.site._registry[Ticket].has_view_permission(request))

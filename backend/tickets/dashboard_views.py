@@ -1,19 +1,17 @@
 from datetime import timedelta
 from django.db.models import Count, Q
 from django.http import HttpResponse
-from django.shortcuts import get_object_or_404
 from django.utils import timezone
-from rest_framework import status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from drf_spectacular.utils import extend_schema, OpenApiParameter, OpenApiTypes
 
-from usuarios.models import RolUsuario
 from .models import Ticket, TicketActuacion, EstadoTicket
 from .servicios import calcular_dias_restantes, hoy_en_chile
 from .serializers import ActuacionRecienteSerializer
 from .reportes import generar_pdf_listado_tickets, generar_pdf_timeline_ticket
+from .acceso import obtener_ticket_visible, tickets_visibles
 
 
 class DashboardView(APIView):
@@ -45,13 +43,7 @@ class DashboardView(APIView):
 
         fecha_limite = hoy - timedelta(days=dias_periodo)
 
-        queryset = Ticket.objects.filter(es_borrador=False)
-
-        # Regla por rol
-        if user.rol == RolUsuario.SUPERVISOR_EMPRESA:
-            queryset = queryset.filter(
-                Q(supervisor__usuario=user) | Q(contrato__supervisor__usuario=user)
-            ).distinct()
+        queryset = tickets_visibles(user).filter(es_borrador=False)
 
         # Filtro de periodo (el frontend envía fechas explícitas)
         fecha_desde = request.query_params.get('fecha_desde')
@@ -157,8 +149,7 @@ class DashboardView(APIView):
         act_qs = TicketActuacion.objects.select_related(
             'ticket', 'usuario', 'ticket__empresa'
         ).order_by('-created_at')
-        if user.rol == RolUsuario.SUPERVISOR_EMPRESA and user.empresa_asignada:
-            act_qs = act_qs.filter(ticket__empresa=user.empresa_asignada)
+        act_qs = act_qs.filter(ticket__in=queryset)
         act_qs = act_qs[:5]
 
         actividad_data = ActuacionRecienteSerializer(act_qs, many=True, context={'request': request}).data
@@ -213,11 +204,7 @@ class ReporteTicketsPDFView(APIView):
             .order_by('-fecha_creacion')
         )
 
-        if user.rol == RolUsuario.SUPERVISOR_EMPRESA:
-            if user.empresa_asignada:
-                queryset = queryset.filter(empresa=user.empresa_asignada)
-            else:
-                queryset = queryset.none()
+        queryset = tickets_visibles(user, queryset)
 
         filtros_desc = []
         empresa_param = request.query_params.get('empresa')
@@ -262,20 +249,7 @@ class TicketTimelinePDFView(APIView):
     )
     def get(self, request, codigo):
         user = request.user
-        if codigo.isdigit():
-            ticket = get_object_or_404(
-                Ticket.objects.select_related('empresa', 'area', 'supervisor', 'supervisor__usuario', 'contrato', 'prioridad', 'creado_por'),
-                pk=int(codigo),
-            )
-        else:
-            ticket = get_object_or_404(
-                Ticket.objects.select_related('empresa', 'area', 'supervisor', 'supervisor__usuario', 'contrato', 'prioridad', 'creado_por'),
-                codigo__iexact=codigo,
-            )
-
-        if user.rol == RolUsuario.SUPERVISOR_EMPRESA:
-            if not user.empresa_asignada or user.empresa_asignada != ticket.empresa:
-                return Response({"detail": "No tienes acceso a los tickets de otra empresa."}, status=status.HTTP_403_FORBIDDEN)
+        ticket = obtener_ticket_visible(user, codigo)
 
         pdf_bytes = generar_pdf_timeline_ticket(ticket, usuario_solicitante=user)
 

@@ -1,5 +1,3 @@
-from django.conf import settings
-from django.conf.urls.static import static
 from django.contrib import admin
 from django.urls import include, path
 from drf_spectacular.views import (
@@ -7,6 +5,7 @@ from drf_spectacular.views import (
     SpectacularRedocView,
     SpectacularSwaggerView,
 )
+from tickets.archivos import ArchivoProtegidoView
 
 api_urlpatterns = [
     path('', include('usuarios.urls')),
@@ -27,7 +26,5 @@ urlpatterns = [
     # Rutas de API REST (compatibles con /api/ y con versionado /api/v1/)
     path('api/', include(api_urlpatterns)),
     path('api/v1/', include(api_urlpatterns)),
+    path('media/<path:ruta>', ArchivoProtegidoView.as_view(), name='archivo-protegido'),
 ]
-
-if settings.DEBUG:
-    urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)

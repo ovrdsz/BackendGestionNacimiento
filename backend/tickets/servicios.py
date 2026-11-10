@@ -22,6 +22,10 @@ from .models import (
     TipoAdjunto,
     RolParticipante,
 )
+from .acceso import (
+    validar_area_creacion, validar_participacion, validar_generacion_enlace,
+    puede_recibir_notificacion,
+)
 
 
 def hoy_en_chile() -> date:
@@ -190,6 +194,7 @@ def crear_ticket_servicio(
     """
     Crea un nuevo ticket con correlativo, calcula su vencimiento y registra la primera actuación.
     """
+    validar_area_creacion(creador, area)
     anio_obs = fecha_observacion.year if fecha_observacion else hoy_en_chile().year
     codigo, numero, anio = generar_codigo_ticket(anio=anio_obs)
 
@@ -284,6 +289,7 @@ def registrar_actuacion_servicio(
     Registra una actuación en la bitácora del ticket (comentario, respuesta, conformidad, cierre, etc.)
     y efectúa la transición de estado correspondiente.
     """
+    validar_participacion(usuario, ticket)
     # Normalizar tipos provenientes del frontend
     tipo_normalizado = tipo.strip().lower()
     mapping_tipos = {
@@ -308,6 +314,11 @@ def registrar_actuacion_servicio(
     if not tipo_db:
         # Fallback si ya vino en uppercase exacto
         tipo_db = tipo.lower()
+
+    if usuario.rol == RolUsuario.SUPERVISOR_EMPRESA and tipo_db not in (
+        TipoActuacion.RESPUESTA_EMPRESA, TipoActuacion.COMENTARIO,
+    ):
+        raise PermissionDenied('Los supervisores solo pueden comentar o responder tickets de su empresa.')
 
     estado_anterior = ticket.estado
     estado_nuevo = estado_anterior
@@ -397,6 +408,7 @@ def generar_enlace_consulta_servicio(ticket: Ticket, usuario: Usuario) -> Ticket
     """
     Genera un token seguro y no predecible para consulta externa del ticket.
     """
+    validar_generacion_enlace(usuario, ticket)
     token = secrets.token_urlsafe(32)
     enlace = TicketEnlaceConsulta.objects.create(
         ticket=ticket,
@@ -430,7 +442,12 @@ def notificar_evento_servicio(
     if not destinatarios_ids:
         return
 
-    destinatarios = list(Usuario.objects.filter(id__in=destinatarios_ids, is_active=True))
+    destinatarios = [
+        usuario for usuario in Usuario.objects.filter(
+            id__in=destinatarios_ids, is_active=True,
+        ).select_related('area', 'perfil_supervisor__empresa')
+        if puede_recibir_notificacion(usuario, ticket)
+    ]
     if not destinatarios:
         return
 

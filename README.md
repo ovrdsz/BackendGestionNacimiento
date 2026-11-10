@@ -120,6 +120,48 @@ La API administrativa devuelve `area_id` y `area: {id, nombre, activa}`. Para as
 o cambiar un área se envía `area_id` al crear o editar el usuario. El perfil de sesión
 (`/api/auth/login/` y `/api/auth/me/`) incluye los mismos datos de área.
 
+### Acceso por área y empresa (fase 2)
+
+El alcance se aplica en el backend antes de los filtros del usuario, tanto en la
+API normal como en `/api/v1/`. Abarca listados, detalle por código o ID, actuaciones,
+dashboard, reportes JSON/PDF, enlaces de consulta, archivos y notificaciones.
+
+| Perfil | Tickets visibles | Participación |
+| :--- | :--- | :--- |
+| Inspector municipal | Publicados de su área activa y sus propios borradores de esa área | En los tickets que creó |
+| Director municipal | Publicados de su área activa y sus propios borradores de esa área | En los tickets visibles de su área |
+| Supervisor de empresa activo | Todos los publicados de su empresa | Comentarios y respuestas, aunque otro supervisor esté asignado |
+| Administrador | Todas las áreas | Intervención administrativa |
+
+La participación no reemplaza las validaciones específicas de conformidad, cierre
+y reapertura, que se ajustan en la fase 3. Un usuario municipal sin área activa o
+un supervisor sin perfil activo recibe listados vacíos y no puede abrir tickets
+fuera de su alcance. La autoría, una participación antigua, `is_staff` o los filtros
+de búsqueda no amplían ese alcance. Un ticket ajeno devuelve 404; una intervención
+sin facultad sobre un ticket visible devuelve 403. La administración técnica de
+los registros de tickets en Django Admin queda reservada al rol administrador,
+además de los permisos propios de Django.
+
+Al crear un ticket, el funcionario usa su área actual; no puede enviar otra por la
+API. El administrador puede seleccionar un área activa. El detalle devuelve
+`puede_participar`, utilizado por el frontend para habilitar la bitácora.
+Los supervisores también pueden consultar contratos y órdenes de compra de toda
+su empresa, sin acceso de escritura a esos recursos. No hay nuevas migraciones en
+esta fase; debe estar aplicada `usuarios.0002_usuario_area`.
+
+Las notificaciones antiguas dejan de mostrarse si el destinatario cambia de área
+o empresa y pierde acceso al ticket. Los nuevos avisos solo se envían a involucrados
+que conservan acceso. No se notifica automáticamente a todos los supervisores por
+el solo hecho de compartir empresa.
+
+`/media/` se sirve por una vista con control de acceso, también fuera de DEBUG.
+Los archivos de borradores son privados de su propietario y del administrador.
+La consulta pública por token sigue siendo de un solo uso; los archivos incluidos
+en esa consulta llevan firmas con vigencia de 15 minutos. El frontend transmite
+los archivos privados usando la sesión y no los almacena en caché compartida.
+En el despliegue, `/media/` debe llegar a esta vista, sin un servidor de archivos
+estáticos paralelo que permita omitir la autorización.
+
 ### Ejecución de pruebas
 
 ```bash

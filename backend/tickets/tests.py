@@ -1,5 +1,6 @@
 from datetime import date, timedelta
-from django.test import TestCase
+from tempfile import TemporaryDirectory
+from django.test import TestCase, override_settings
 from django.utils import timezone
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
@@ -28,7 +29,15 @@ from .servicios import (
 )
 
 
-class ServiciosTicketsTestCase(TestCase):
+class ArchivosTemporalesMixin:
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        directorio = cls.enterClassContext(TemporaryDirectory())
+        cls.enterClassContext(override_settings(MEDIA_ROOT=directorio))
+
+
+class ServiciosTicketsTestCase(ArchivosTemporalesMixin, TestCase):
     def setUp(self):
         self.area = Area.objects.create(nombre="Obras Municipales")
         self.prioridad_5d = Prioridad.objects.create(nombre="Normal", dias_habiles=5, orden=4)
@@ -49,6 +58,7 @@ class ServiciosTicketsTestCase(TestCase):
             nombre="Inspector",
             rut="22222222-2",
             rol=RolUsuario.USUARIO_MUNICIPAL,
+            area=self.area,
             puede_dar_conformidad=False,
             puede_reabrir=False,
         )
@@ -232,7 +242,7 @@ class ServiciosTicketsTestCase(TestCase):
         self.assertIsNone(ticket.fecha_cierre)
 
 
-class APITicketsTestCase(TestCase):
+class APITicketsTestCase(ArchivosTemporalesMixin, TestCase):
     def setUp(self):
         self.client = APIClient()
         self.area = Area.objects.create(nombre="Obras Municipales")
@@ -838,7 +848,7 @@ class APITicketsTestCase(TestCase):
         response = self.client.post('/api/tickets/', payload)
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.assertEqual(response.data['contrato'], self.contrato.codigo)
-        self.assertEqual(response.data['supervisor']['nombre'], self.supervisor.nombre)
+        self.assertEqual(response.data['supervisor']['nombre'], self.supervisor.usuario.nombre)
 
     def test_crear_ticket_falla_si_empresa_no_tiene_contrato_vigente(self):
         self.client.force_authenticate(user=self.admin)
@@ -906,12 +916,12 @@ class APITicketsTestCase(TestCase):
 
         # 2. El primer supervisor no puede ver detalle del ticket_otro
         resp_detalle = self.client.get(f'/api/tickets/{ticket_otro.codigo}/')
-        self.assertEqual(resp_detalle.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(resp_detalle.status_code, status.HTTP_404_NOT_FOUND)
 
         # 3. El primer supervisor no puede ingresar actuaciones en ticket_otro
         resp_act = self.client.post(
             f'/api/tickets/{ticket_otro.codigo}/actuaciones/',
             {'tipo': 'RESPUESTA', 'texto': 'Intento no autorizado'},
         )
-        self.assertEqual(resp_act.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(resp_act.status_code, status.HTTP_404_NOT_FOUND)
 
