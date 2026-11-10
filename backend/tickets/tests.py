@@ -277,8 +277,6 @@ class APITicketsTestCase(ArchivosTemporalesMixin, TestCase):
             empresa=self.empresa,
             area=self.area,
         )
-        self.contrato.supervisor = self.supervisor
-        self.contrato.save()
 
         # Crear un ticket para pruebas de endpoints
         self.ticket = crear_ticket_servicio(
@@ -293,6 +291,13 @@ class APITicketsTestCase(ArchivosTemporalesMixin, TestCase):
             direccion="Calle Prat 123",
             sector="Centro",
         )
+
+    def _respuestas_para_filtro(self):
+        for ticket in Ticket.objects.filter(supervisor=self.supervisor):
+            estado = ticket.estado
+            registrar_actuacion_servicio(ticket, self.usuario_sup, 'respuesta', 'Respuesta para seguimiento')
+            if estado != EstadoTicket.ABIERTO:
+                Ticket.objects.filter(pk=ticket.pk).update(estado=estado)
 
     def test_listar_tickets(self):
         self.client.force_authenticate(user=self.admin)
@@ -554,6 +559,7 @@ class APITicketsTestCase(ArchivosTemporalesMixin, TestCase):
             fecha_observacion=date(2025, 12, 1),
         )
 
+        self._respuestas_para_filtro()
         self.client.force_authenticate(user=self.admin)
         response = self.client.get(
             '/api/tickets/resumen/',
@@ -565,7 +571,7 @@ class APITicketsTestCase(ArchivosTemporalesMixin, TestCase):
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.data['total'], 1)
-        self.assertEqual(response.data['por_estado'][EstadoTicket.ABIERTO], 1)
+        self.assertEqual(response.data['por_estado'][EstadoTicket.RESPONDIDO], 1)
 
     def test_resumen_supervisor_solo_incluye_actividad_de_su_empresa(self):
         otra_empresa = Empresa.objects.create(
@@ -581,11 +587,13 @@ class APITicketsTestCase(ArchivosTemporalesMixin, TestCase):
             fecha_termino=date(2026, 12, 31),
             dias_respuesta_ticket=5,
         )
+        usuario_otro = Usuario.objects.create_user(email='otro-supervisor@test.cl', nombre='Otro', rol=RolUsuario.SUPERVISOR_EMPRESA)
+        supervisor_otro = Supervisor.objects.create(usuario=usuario_otro, empresa=otra_empresa)
         crear_ticket_servicio(
             creador=self.admin,
             empresa=otra_empresa,
             area=self.area,
-            supervisor=self.supervisor,
+            supervisor=supervisor_otro,
             prioridad=self.prioridad,
             contrato=otro_contrato,
             descripcion="Observación de otra empresa",
@@ -690,13 +698,14 @@ class APITicketsTestCase(ArchivosTemporalesMixin, TestCase):
             fecha_observacion=date(2025, 12, 1),
         )
 
+        self._respuestas_para_filtro()
         self.client.force_authenticate(user=self.admin)
         response = self.client.get(
             '/api/tickets/reporte/',
             {
                 'empresa': self.empresa.rut,
                 'area': self.area.nombre,
-                'estado': 'ABIERTO',
+                'estado': 'RESPONDIDO',
                 'supervisor': self.usuario_sup.rut,
                 'fecha_desde': '2026-10-01',
                 'fecha_hasta': '2026-10-31',
@@ -840,7 +849,7 @@ class APITicketsTestCase(ArchivosTemporalesMixin, TestCase):
         response = self.client.post('/api/tickets/', payload)
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.assertEqual(response.data['contrato'], self.contrato.codigo)
-        self.assertEqual(response.data['supervisor']['nombre'], self.supervisor.usuario.nombre)
+        self.assertEqual(response.data['supervisores_empresa'][0]['nombre'], self.supervisor.usuario.nombre)
 
     def test_crear_ticket_falla_si_empresa_no_tiene_contrato_vigente(self):
         self.client.force_authenticate(user=self.admin)
@@ -885,7 +894,6 @@ class APITicketsTestCase(ArchivosTemporalesMixin, TestCase):
             empresa=otra_empresa,
             fecha_inicio=date(2026, 1, 1),
             fecha_termino=date(2026, 12, 31),
-            supervisor=sup2,
         )
         ticket_otro = crear_ticket_servicio(
             creador=self.admin,

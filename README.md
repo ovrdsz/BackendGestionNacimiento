@@ -150,9 +150,8 @@ su empresa, sin acceso de escritura a esos recursos. No hay nuevas migraciones e
 esta fase; debe estar aplicada `usuarios.0002_usuario_area`.
 
 Las notificaciones antiguas dejan de mostrarse si el destinatario cambia de área
-o empresa y pierde acceso al ticket. Los nuevos avisos solo se envían a involucrados
-que conservan acceso. No se notifica automáticamente a todos los supervisores por
-el solo hecho de compartir empresa.
+o empresa y pierde acceso al ticket. Los nuevos avisos incluyen al equipo activo de la empresa y a los involucrados
+que conservan acceso, junto con los destinatarios adicionales autorizados.
 
 `/media/` se sirve por una vista con control de acceso, también fuera de DEBUG.
 Los archivos de borradores son privados de su propietario y del administrador.
@@ -205,6 +204,44 @@ el backend. Para actualizar estas fases se deben reconstruir backend y frontend.
 La validación integrada cubre prórroga, prioridad, respuesta de otro supervisor,
 conformidad, cierre, reapertura, renovación y conservación del vínculo histórico.
 Los roles Director y Usuario municipal se conservan separados; el frontend muestra la etiqueta Usuario municipal.
+
+### Supervisores automáticos (fases 1–5 completadas)
+
+Los contratos pertenecen a empresas y no tienen una asignación individual de supervisor.
+La API devuelve `supervisores_empresa`, calculado desde los perfiles de esa empresa
+con perfil activo, cuenta habilitada y rol de supervisor. El frontend muestra este
+bloque en contratos, creación de tickets, detalle y reportes, sin selectores individuales.
+Registrar un contrato sin equipo es posible, pero emitir un ticket exige al menos
+un supervisor habilitado; guardar un borrador permanece permitido.
+
+La lista se consulta de nuevo en cada petición: incorporar, desactivar o trasladar
+un supervisor no exige editar el contrato. Los avisos y recordatorios toman el equipo
+actual y los involucrados municipales con acceso. Los correos se deduplican sin
+considerar mayúsculas con `destinatarios_notificacion`; se excluye al actor, a cuentas
+inhabilitadas y a cuentas registradas sin acceso al ticket. Los destinatarios generales
+sin cuenta constituyen direcciones externas expresamente configuradas por administración.
+
+El filtro `supervisor` (y su alias `supervisor_id`) identifica al **usuario que respondió**,
+por ID de usuario, RUT o nombre, usando actuaciones `respuesta_empresa`. No filtra por
+la referencia individual histórica. Se aplica en listados, dashboard y reportes.
+`/api/supervisores-respuesta/` ofrece el catálogo de autores con respuestas en tickets
+visibles, incluidas cuentas desactivadas para permitir consultas históricas.
+`respondido_por` lista esos autores en cada ticket. La bitácora de una respuesta
+conserva como empresa la del ticket aunque después el supervisor cambie de empresa.
+
+Se conserva `Ticket.supervisor` como referencia histórica opcional, sin asignarlo en
+las nuevas emisiones HTTP. No es un destinatario ni concede acceso. Se retiró el campo
+de `Contrato`, de sus formularios y de su API. Las cuentas con actuaciones registradas
+se desactivan en lugar de borrarse, para conservar la autoría.
+
+Migraciones de esta adaptación:
+- `tickets.0004_alter_ticket_supervisor`: permite referencias individuales vacías.
+- `contratos.0005_remove_contrato_supervisor`: retira la relación del contrato.
+- `tickets.0005_alter_ticketactuacion_usuario`: protege los autores ante borrado de cuentas.
+
+Deben reconstruirse backend y frontend; el arranque del backend aplica las migraciones.
+Las pruebas comprueban que retirar la relación del contrato conserva el vínculo de los
+tickets con sus contratos, sus referencias anteriores y los autores de las respuestas.
 
 ### Ejecución de pruebas
 

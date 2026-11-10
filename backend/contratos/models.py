@@ -5,6 +5,7 @@ from django.utils import timezone
 
 
 class Empresa(models.Model):
+    MENSAJE_SIN_SUPERVISORES = 'La empresa no cuenta con supervisores activos con una cuenta habilitada para recibir y responder la observación. Puedes guardarla como borrador.'
     rut = models.CharField(
         max_length=12,
         unique=True,
@@ -27,8 +28,19 @@ class Empresa(models.Model):
     def __str__(self):
         return f"{self.nombre} ({self.rut})"
 
+    @property
+    def supervisores_activos(self):
+        return Supervisor.habilitados().filter(empresa_id=self.pk).select_related('usuario').order_by('usuario__nombre', 'pk')
+
 
 class Supervisor(models.Model):
+    @classmethod
+    def habilitados(cls):
+        from usuarios.models import RolUsuario
+        return cls.objects.filter(
+            activo=True, usuario__is_active=True, usuario__rol=RolUsuario.SUPERVISOR_EMPRESA,
+        )
+
     usuario = models.OneToOneField(
         settings.AUTH_USER_MODEL,
         on_delete=models.CASCADE,
@@ -77,14 +89,6 @@ class Contrato(models.Model):
         related_name="contratos",
         verbose_name="Empresa contratista",
     )
-    supervisor = models.ForeignKey(
-        Supervisor,
-        on_delete=models.SET_NULL,
-        null=True,
-        blank=True,
-        related_name="contratos",
-        verbose_name="Supervisor asignado",
-    )
     fecha_inicio = models.DateField(verbose_name="Fecha de inicio")
     fecha_termino = models.DateField(verbose_name="Fecha de término")
     dias_respuesta_ticket = models.PositiveIntegerField(
@@ -116,13 +120,11 @@ class Contrato(models.Model):
             raise ValidationError({'fecha_termino': 'La fecha de término no puede ser anterior a la de inicio.'})
         anterior = type(self).objects.filter(pk=self.pk).first() if self.pk else None
         if anterior:
-            for campo in ('codigo', 'nombre', 'empresa_id', 'supervisor_id', 'fecha_inicio', 'dias_respuesta_ticket', 'activo'):
+            for campo in ('codigo', 'nombre', 'empresa_id', 'fecha_inicio', 'dias_respuesta_ticket', 'activo'):
                 if getattr(self, campo) != getattr(anterior, campo):
                     raise ValidationError({campo.removesuffix('_id'): 'En un contrato registrado solo se permite extender la fecha de término.'})
             if self.fecha_termino < anterior.fecha_termino:
                 raise ValidationError({'fecha_termino': 'La prórroga no puede reducir la fecha de término vigente.'})
-        if self.supervisor_id and self.supervisor.empresa_id != self.empresa_id:
-            raise ValidationError({'supervisor': 'El supervisor debe pertenecer a la empresa del contrato.'})
         otros = type(self).objects.filter(empresa_id=self.empresa_id, activo=True).exclude(pk=self.pk)
         if anterior is None and otros.filter(fecha_termino__gte=timezone.localdate()).exists():
             raise ValidationError({'empresa': 'La empresa ya cuenta con un contrato vigente o pendiente. Registra el siguiente cuando el anterior haya finalizado.'})

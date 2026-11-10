@@ -57,7 +57,7 @@ class SupervisorListView(generics.ListAPIView):
 
     def get_queryset(self):
         user = self.request.user
-        qs = Supervisor.objects.select_related('usuario', 'empresa', 'area').filter(activo=True)
+        qs = Supervisor.habilitados().select_related('usuario', 'empresa', 'area')
         if user.rol == RolUsuario.SUPERVISOR_EMPRESA:
             qs = qs.filter(empresa_id=empresa_supervisor_id(user))
         empresa_id = self.request.query_params.get('empresa_id')
@@ -79,7 +79,7 @@ class ContratoListCreateView(generics.ListCreateAPIView):
     def get_queryset(self):
         user = self.request.user
         qs = Contrato.objects.select_related(
-            'empresa', 'supervisor', 'supervisor__usuario'
+            'empresa'
         ).prefetch_related('ordenes_compra')
 
         if user.rol == RolUsuario.SUPERVISOR_EMPRESA:
@@ -112,7 +112,7 @@ class ContratoDetailView(generics.RetrieveUpdateAPIView):
     def get_queryset(self):
         user = self.request.user
         qs = Contrato.objects.select_related(
-            'empresa', 'supervisor', 'supervisor__usuario'
+            'empresa'
         ).prefetch_related('ordenes_compra')
         if user.rol == RolUsuario.SUPERVISOR_EMPRESA:
             return qs.filter(empresa_id=empresa_supervisor_id(user))

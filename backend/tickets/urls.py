@@ -1,5 +1,6 @@
 from django.urls import path
 from .views import (
+    SupervisoresRespuestaListView,
     TicketListCreateView,
     TicketDetailView,
     TicketActuacionesView,
@@ -24,6 +25,7 @@ from .dashboard_views import (
 )
 
 urlpatterns = [
+    path('supervisores-respuesta/', SupervisoresRespuestaListView.as_view(), name='supervisores-respuesta'),
     # Dashboard y Resumen
     path('dashboard/', DashboardView.as_view(), name='dashboard'),
     path('tickets/resumen/', DashboardView.as_view(), name='tickets-resumen'),

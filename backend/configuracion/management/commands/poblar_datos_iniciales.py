@@ -200,19 +200,18 @@ class Command(BaseCommand):
         # 8. Contratos y Órdenes de Compra
         hoy = timezone.localdate()
         contratos_data = [
-            ("CT-2024-018", "Mantención de Vías Urbanas y Veredas", "76.123.456-7", 5, "9.876.543-2"),
-            ("CT-2025-027", "Repavimentación Sector Central", "78.456.789-0", 3, "9.123.456-7"),
-            ("CT-2025-031", "Conservación de Áreas Verdes y Ornato", "77.890.123-4", 5, "8.987.654-3"),
-            ("CT-2026-001", "Demarcación y Señalética Comunal", "79.567.890-1", 2, "8.456.789-1"),
+            ("CT-2024-018", "Mantención de Vías Urbanas y Veredas", "76.123.456-7", 5),
+            ("CT-2025-027", "Repavimentación Sector Central", "78.456.789-0", 3),
+            ("CT-2025-031", "Conservación de Áreas Verdes y Ornato", "77.890.123-4", 5),
+            ("CT-2026-001", "Demarcación y Señalética Comunal", "79.567.890-1", 2),
         ]
         contratos_dict = {}
-        for c_cod, c_nom, c_emprut, c_dias, c_suprut in contratos_data:
+        for c_cod, c_nom, c_emprut, c_dias in contratos_data:
             c_obj, _ = Contrato.objects.update_or_create(
                 codigo=c_cod,
                 defaults={
                     "nombre": c_nom,
                     "empresa": empresas_dict[c_emprut],
-                    "supervisor": supervisores_dict.get(c_suprut),
                     "fecha_inicio": hoy - timedelta(days=180),
                     "fecha_termino": hoy + timedelta(days=180),
                     "dias_respuesta_ticket": c_dias,
@@ -324,7 +323,6 @@ class Command(BaseCommand):
                     "anio": 2026,
                     "empresa": dt["empresa"],
                     "area": dt["area"],
-                    "supervisor": dt["supervisor"],
                     "contrato": dt["contrato"],
                     "prioridad": dt["prioridad"],
                     "creado_por": carolina_user,

@@ -11,7 +11,7 @@ from .models import Ticket, TicketActuacion, EstadoTicket
 from .servicios import calcular_dias_restantes, hoy_en_chile
 from .serializers import ActuacionRecienteSerializer
 from .reportes import generar_pdf_listado_tickets, generar_pdf_timeline_ticket
-from .acceso import obtener_ticket_visible, tickets_visibles
+from .acceso import obtener_ticket_visible, tickets_visibles, filtrar_por_supervisor_respuesta
 
 
 class DashboardView(APIView):
@@ -26,6 +26,7 @@ class DashboardView(APIView):
             OpenApiParameter('contrato', OpenApiTypes.STR, description='Filtro por código o ID de contrato'),
             OpenApiParameter('area', OpenApiTypes.STR, description='Filtro por área municipal'),
             OpenApiParameter('estado', OpenApiTypes.STR, description='Filtro por estado'),
+            OpenApiParameter('supervisor', OpenApiTypes.STR, description='ID de usuario, RUT o nombre del supervisor que respondió'),
         ],
         responses={200: OpenApiTypes.OBJECT},
     )
@@ -82,10 +83,7 @@ class DashboardView(APIView):
 
         supervisor_param = request.query_params.get('supervisor')
         if supervisor_param:
-            queryset_periodo = queryset_periodo.filter(
-                Q(supervisor__usuario__rut__iexact=supervisor_param)
-                | Q(supervisor__usuario__nombre__icontains=supervisor_param)
-            )
+            queryset_periodo = filtrar_por_supervisor_respuesta(queryset_periodo, supervisor_param)
 
         estado_param = request.query_params.get('estado') or request.query_params.get('status')
         if estado_param:
@@ -226,6 +224,17 @@ class ReporteTicketsPDFView(APIView):
         if fecha_desde:
             queryset = queryset.filter(fecha_observacion__gte=fecha_desde)
             filtros_desc.append(f"Desde: {fecha_desde}")
+
+        supervisor = request.query_params.get('supervisor') or request.query_params.get('supervisor_id')
+        queryset = filtrar_por_supervisor_respuesta(queryset, supervisor)
+        if supervisor:
+            if supervisor.isdigit():
+                autor = TicketActuacion.objects.filter(
+                    ticket__in=queryset, tipo='respuesta_empresa', usuario_id=int(supervisor),
+                ).values_list('usuario__nombre', flat=True).first() or 'Sin coincidencias'
+            else:
+                autor = supervisor
+            filtros_desc.append(f"Supervisor que respondió: {autor}")
 
         pdf_bytes = generar_pdf_listado_tickets(
             tickets_qs=queryset,

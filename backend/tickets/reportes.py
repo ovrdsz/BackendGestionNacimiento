@@ -1,4 +1,5 @@
 import io
+from xml.sax.saxutils import escape
 from datetime import datetime
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import letter, landscape
@@ -229,7 +230,7 @@ def generar_pdf_timeline_ticket(ticket: Ticket, usuario_solicitante) -> bytes:
          Paragraph("<b>RUT:</b>", body_style), Paragraph(ticket.empresa.rut, body_style)],
         [Paragraph("<b>Área Responsable:</b>", body_style), Paragraph(ticket.area.nombre, body_style),
          Paragraph("<b>Prioridad:</b>", body_style), Paragraph(f"{ticket.prioridad.nombre} ({ticket.plazo_dias_habiles} días)", body_style)],
-        [Paragraph("<b>Supervisor Asignado:</b>", body_style), Paragraph(ticket.supervisor.usuario.nombre if ticket.supervisor.usuario else "Supervisor", body_style),
+        [Paragraph("<b>Supervisores actuales de la empresa:</b>", body_style), Paragraph(', '.join(escape(s.usuario.nombre) for s in ticket.empresa.supervisores_activos) or 'Sin supervisores activos', body_style),
          Paragraph("<b>Estado Actual:</b>", body_style), Paragraph(f"<b>{ticket.get_estado_display()}</b>", body_style)],
         [Paragraph("<b>Fecha Observación:</b>", body_style), Paragraph(ticket.fecha_observacion.strftime('%d-%m-%Y'), body_style),
          Paragraph("<b>Fecha Vencimiento:</b>", body_style), Paragraph(ticket.fecha_vencimiento.strftime('%d-%m-%Y'), body_style)],
@@ -262,7 +263,7 @@ def generar_pdf_timeline_ticket(ticket: Ticket, usuario_solicitante) -> bytes:
             fecha_act = timezone.localtime(act.created_at).strftime("%d-%m-%Y %H:%M")
             autor_nombre = act.usuario.nombre if act.usuario else "Sistema Automático"
             rol_desc = "Empresa" if act.usuario and act.usuario.rol == 'supervisor_empresa' else "Municipal"
-            
+
             act_header = f"<b>[{act.get_tipo_display().upper()}]</b> · {fecha_act} — Autor: {autor_nombre} ({rol_desc}) · Ciclo: {act.ciclo}"
             elementos.append(Paragraph(act_header, body_bold))
 

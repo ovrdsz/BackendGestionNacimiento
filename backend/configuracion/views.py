@@ -203,3 +203,9 @@ class AdminUsuarioDetailView(generics.RetrieveUpdateDestroyAPIView):
     permission_classes = [EsAdministradorMunicipal]
     serializer_class = AdminUsuarioSerializer
     queryset = Usuario.objects.select_related('area', 'perfil_supervisor__empresa')
+
+    def perform_destroy(self, instance):
+        try:
+            instance.delete()
+        except ProtectedError:
+            raise ValidationError({'detail': 'La cuenta tiene historial asociado y no puede eliminarse. Desactívala para conservar la trazabilidad.'})

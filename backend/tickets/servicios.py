@@ -4,10 +4,11 @@ from typing import Optional, List
 from django.conf import settings
 from django.core.mail import send_mail
 from django.db import transaction
+from django.db.models.functions import Lower
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError, PermissionDenied
 
-from configuracion.models import Feriado, Prioridad, Area
+from configuracion.models import Feriado, Prioridad, Area, DestinatarioNotificacion
 from contratos.models import Empresa, Supervisor, Contrato
 from usuarios.models import Usuario, RolUsuario
 from .models import (
@@ -185,10 +186,10 @@ def crear_ticket_servicio(
     creador: Usuario,
     empresa: Empresa,
     area: Area,
-    supervisor: Supervisor,
     prioridad: Prioridad,
     descripcion: str,
     fecha_observacion: date,
+    supervisor: Optional[Supervisor] = None,
     contrato: Optional[Contrato] = None,
     es_borrador: bool = False,
     direccion: str = "",
@@ -203,6 +204,10 @@ def crear_ticket_servicio(
     Crea un nuevo ticket con correlativo, calcula su vencimiento y registra la primera actuación.
     """
     validar_area_creacion(creador, area)
+    if not es_borrador and not empresa.supervisores_activos.exists():
+        raise ValidationError({'detail': Empresa.MENSAJE_SIN_SUPERVISORES})
+    if supervisor and supervisor.empresa_id != empresa.pk:
+        raise ValidationError({'supervisor_rut': 'El supervisor de referencia debe pertenecer a la empresa.'})
     anio_obs = fecha_observacion.year if fecha_observacion else hoy_en_chile().year
     codigo, numero, anio = generar_codigo_ticket(anio=anio_obs)
 
@@ -241,7 +246,7 @@ def crear_ticket_servicio(
     )
 
     # Registrar supervisor de empresa si tiene usuario
-    if supervisor.usuario and supervisor.usuario != creador:
+    if supervisor and supervisor.usuario and supervisor.usuario != creador:
         TicketParticipante.objects.get_or_create(
             ticket=ticket,
             usuario=supervisor.usuario,
@@ -452,19 +457,17 @@ def notificar_evento_servicio(
     """
     Genera notificaciones in-app y despacha correos a los involucrados del ticket.
     """
+    if ticket.es_borrador:
+        return
     destinatarios_ids = set(
         ticket.participantes.select_related('usuario').values_list('usuario_id', flat=True)
     )
     if ticket.creado_por_id:
         destinatarios_ids.add(ticket.creado_por_id)
-    if ticket.supervisor and ticket.supervisor.usuario_id:
-        destinatarios_ids.add(ticket.supervisor.usuario_id)
+    destinatarios_ids.update(ticket.empresa.supervisores_activos.values_list('usuario_id', flat=True))
 
     if actor:
         destinatarios_ids.discard(actor.id)
-
-    if not destinatarios_ids:
-        return
 
     destinatarios = [
         usuario for usuario in Usuario.objects.filter(
@@ -472,9 +475,6 @@ def notificar_evento_servicio(
         ).select_related('area', 'perfil_supervisor__empresa')
         if puede_recibir_notificacion(usuario, ticket)
     ]
-    if not destinatarios:
-        return
-
     # In-app notifications
     notificaciones_objs = [
         Notificacion(
@@ -488,7 +488,23 @@ def notificar_evento_servicio(
     Notificacion.objects.bulk_create(notificaciones_objs)
 
     # Email notification
-    emails = [u.email for u in destinatarios if u.email]
+    normalizar = lambda correo: correo.strip().lower()
+    emails = {normalizar(u.email): u.email.strip() for u in destinatarios if u.email}
+    adicionales = list(DestinatarioNotificacion.objects.filter(activo=True).values_list('correo', flat=True))
+    cuentas = {}
+    for usuario in Usuario.objects.annotate(correo_normalizado=Lower('email')).filter(
+        correo_normalizado__in=[normalizar(correo) for correo in adicionales],
+    ).select_related('area', 'perfil_supervisor__empresa'):
+        correo = normalizar(usuario.email)
+        cuentas[correo] = cuentas.get(correo, False) or (
+            usuario.is_active and puede_recibir_notificacion(usuario, ticket)
+        )
+    for correo in adicionales:
+        clave = normalizar(correo)
+        if cuentas.get(clave, True):
+            emails.setdefault(clave, correo.strip())
+    if actor and actor.email:
+        emails.pop(normalizar(actor.email), None)
     if emails:
         asunto = f"[{ticket.codigo}] Actualización: {ticket.get_estado_display()} - Municipalidad de Nacimiento"
         cuerpo = (
@@ -508,7 +524,7 @@ def notificar_evento_servicio(
                 subject=asunto,
                 message=cuerpo,
                 from_email=from_email,
-                recipient_list=emails,
+                recipient_list=list(emails.values()),
                 fail_silently=True,
             )
         except Exception:

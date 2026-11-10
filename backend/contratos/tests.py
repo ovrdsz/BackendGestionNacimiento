@@ -131,7 +131,7 @@ class ContratoAPITestCase(APITestCase):
         self.assertEqual(contrato.empresa, self.empresa)
         self.assertEqual(contrato.dias_respuesta_ticket, 7)
 
-    def test_crear_contrato_con_supervisor(self):
+    def test_crear_contrato_con_equipo_automatico(self):
         area = Area.objects.create(nombre="Obras")
         u_sup = Usuario.objects.create_user(
             email="sup@test.cl",
@@ -148,7 +148,6 @@ class ContratoAPITestCase(APITestCase):
                 "codigo": "CT-2026-003",
                 "nombre": "Pavimentación",
                 "empresa_rut": self.empresa.rut,
-                "supervisor_id": supervisor.id,
                 "fecha_inicio": "2026-01-01",
                 "fecha_termino": "2026-12-31",
                 "dias_respuesta_ticket": 5,
@@ -156,9 +155,8 @@ class ContratoAPITestCase(APITestCase):
         )
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         contrato = Contrato.objects.get(codigo="CT-2026-003")
-        self.assertEqual(contrato.supervisor, supervisor)
-        self.assertEqual(response.data["supervisor_id"], supervisor.id)
-        self.assertEqual(response.data["supervisor_nombre"], "Supervisor Juan")
+        self.assertEqual(response.data["supervisores_empresa"][0]["id"], supervisor.id)
+        self.assertNotIn("supervisor_id", response.data)
 
     def test_no_permite_dos_contratos_vigentes_misma_empresa(self):
         hoy = timezone.localdate()
@@ -229,11 +227,11 @@ class ContratoAPITestCase(APITestCase):
 
         c1 = Contrato.objects.create(
             codigo="CT-SUP1", nombre="Contrato Sup 1", empresa=self.empresa,
-            supervisor=sup1, fecha_inicio=date(2026, 1, 1), fecha_termino=date(2026, 12, 31)
+             fecha_inicio=date(2026, 1, 1), fecha_termino=date(2026, 12, 31)
         )
         c2 = Contrato.objects.create(
             codigo="CT-SUP2", nombre="Contrato Sup 2", empresa=self.empresa,
-            supervisor=sup2, fecha_inicio=date(2026, 1, 1), fecha_termino=date(2026, 12, 31)
+             fecha_inicio=date(2026, 1, 1), fecha_termino=date(2026, 12, 31)
         )
 
         # Autenticar como sup1

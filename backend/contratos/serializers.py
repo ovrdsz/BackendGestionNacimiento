@@ -73,14 +73,7 @@ class ContratoListSerializer(serializers.ModelSerializer):
         queryset=Empresa.objects.all(),
         source='empresa',
     )
-    supervisor_id = serializers.PrimaryKeyRelatedField(
-        queryset=Supervisor.objects.all(),
-        source='supervisor',
-        required=False,
-        allow_null=True,
-    )
-    supervisor_nombre = serializers.CharField(source='supervisor.usuario.nombre', read_only=True, allow_null=True)
-    supervisor_rut = serializers.CharField(source='supervisor.usuario.rut', read_only=True, allow_null=True)
+    supervisores_empresa = SupervisorSerializer(source='empresa.supervisores_activos', many=True, read_only=True)
     total_ordenes_compra = serializers.IntegerField(source='ordenes_compra.count', read_only=True)
     vigente = serializers.SerializerMethodField()
     estado_vigencia = serializers.SerializerMethodField()
@@ -94,9 +87,7 @@ class ContratoListSerializer(serializers.ModelSerializer):
             'empresa_id',
             'empresa_nombre',
             'empresa_rut',
-            'supervisor_id',
-            'supervisor_nombre',
-            'supervisor_rut',
+            'supervisores_empresa',
             'fecha_inicio',
             'fecha_termino',
             'dias_respuesta_ticket',
@@ -123,15 +114,6 @@ class ContratoDetailSerializer(ContratoListSerializer):
     class Meta(ContratoListSerializer.Meta):
         fields = ContratoListSerializer.Meta.fields + ['ordenes_compra']
 
-    def to_internal_value(self, data):
-        data = data.copy() if hasattr(data, 'copy') else dict(data)
-        if 'supervisor_rut' in data and not data.get('supervisor_id') and not data.get('supervisor'):
-            rut = data.get('supervisor_rut')
-            sup = Supervisor.objects.filter(usuario__rut__iexact=rut).first()
-            if sup:
-                data['supervisor_id'] = sup.id
-        return super().to_internal_value(data)
-
     def validate(self, attrs):
         candidato = copy(self.instance) if self.instance else Contrato()
         for campo, valor in attrs.items():
@@ -140,8 +122,6 @@ class ContratoDetailSerializer(ContratoListSerializer):
             candidato.clean()
         except DjangoValidationError as error:
             errores = error.message_dict
-            if 'supervisor' in errores:
-                errores['supervisor_id'] = errores.pop('supervisor')
             raise serializers.ValidationError(errores) from error
         return attrs
 

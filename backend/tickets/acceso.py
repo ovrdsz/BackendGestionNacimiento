@@ -4,7 +4,17 @@ from rest_framework.exceptions import PermissionDenied
 
 from usuarios.models import RolUsuario
 from usuarios.acceso import es_administrador, empresa_supervisor_id
-from .models import Ticket, EstadoTicket, TipoActuacion
+from .models import Ticket, TicketActuacion, EstadoTicket, TipoActuacion
+
+
+def filtrar_por_supervisor_respuesta(queryset, valor):
+    if not valor:
+        return queryset
+    autores = Q(usuario_id=int(valor)) if str(valor).isdigit() else (
+        Q(usuario__rut__iexact=valor) | Q(usuario__nombre__icontains=valor)
+    )
+    respuestas = TicketActuacion.objects.filter(tipo=TipoActuacion.RESPUESTA_EMPRESA).filter(autores)
+    return queryset.filter(pk__in=respuestas.values('ticket_id'))
 
 
 def tickets_visibles(usuario, queryset=None):

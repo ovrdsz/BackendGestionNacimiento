@@ -1,6 +1,7 @@
 import uuid
 from django.conf import settings
 from django.db import models
+from django.core.exceptions import ValidationError
 from django.utils import timezone
 
 
@@ -77,6 +78,8 @@ class Ticket(models.Model):
         'contratos.Supervisor',
         on_delete=models.PROTECT,
         related_name='tickets',
+        null=True,
+        blank=True,
         verbose_name='Supervisor asignado',
     )
     contrato = models.ForeignKey(
@@ -214,6 +217,14 @@ class Ticket(models.Model):
     def __str__(self):
         return f"{self.codigo} - {self.empresa.nombre} ({self.get_estado_display()})"
 
+    def clean(self):
+        super().clean()
+        if self.es_borrador or not self.empresa_id:
+            return
+        anterior = type(self).objects.filter(pk=self.pk).values('es_borrador').first() if self.pk else None
+        if (anterior is None or anterior['es_borrador']) and not self.empresa.supervisores_activos.exists():
+            raise ValidationError({'empresa': self.empresa.MENSAJE_SIN_SUPERVISORES})
+
     @property
     def coordenadas_texto(self) -> str:
         if self.latitud is not None and self.longitud is not None:
@@ -263,7 +274,7 @@ class TicketActuacion(models.Model):
         settings.AUTH_USER_MODEL,
         null=True,
         blank=True,
-        on_delete=models.SET_NULL,
+        on_delete=models.PROTECT,
         related_name='actuaciones',
         verbose_name='Autor de la actuación',
         help_text='Nulo si la actuación fue automática por el sistema',

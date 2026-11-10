@@ -11,8 +11,8 @@ from rest_framework.views import APIView
 from drf_spectacular.utils import extend_schema, OpenApiParameter, OpenApiTypes
 
 from configuracion.models import Area, Prioridad
-from contratos.models import Empresa, Supervisor, Contrato
-from usuarios.models import RolUsuario
+from contratos.models import Empresa, Contrato
+from usuarios.models import RolUsuario, Usuario
 from .models import (
     Ticket,
     TicketActuacion,
@@ -23,10 +23,10 @@ from .models import (
 )
 from .acceso import (
     es_administrador, obtener_ticket_visible, tickets_visibles,
-    validar_area_creacion,
+    validar_area_creacion, filtrar_por_supervisor_respuesta,
 )
 from .serializers import (
-    TicketListSerializer,
+    TicketListSerializer, UsuarioResumenSerializer,
     TicketDetailSerializer,
     CrearTicketSerializer,
     ActuacionSerializer,
@@ -64,7 +64,7 @@ class TicketListCreateView(APIView):
             OpenApiParameter('codigo', OpenApiTypes.STR, description='Filtrar por código exacto o parcial'),
             OpenApiParameter('empresa', OpenApiTypes.STR, description='RUT o nombre de la empresa'),
             OpenApiParameter('area', OpenApiTypes.STR, description='Nombre del área municipal'),
-            OpenApiParameter('supervisor', OpenApiTypes.STR, description='RUT o nombre del supervisor'),
+            OpenApiParameter('supervisor', OpenApiTypes.STR, description='ID de usuario, RUT o nombre del supervisor que respondió'),
             OpenApiParameter('contrato', OpenApiTypes.STR, description='Código o ID del contrato vinculado'),
             OpenApiParameter('creador', OpenApiTypes.STR, description='RUT o nombre del usuario creador'),
             OpenApiParameter('estado', OpenApiTypes.STR, description='Estado del ticket (ej: ABIERTO, RESPONDIDO)'),
@@ -123,11 +123,7 @@ class TicketListCreateView(APIView):
 
         supervisor_param = request.query_params.get('supervisor') or request.query_params.get('supervisor_id')
         if supervisor_param:
-            queryset = queryset.filter(
-                Q(supervisor__usuario__rut__iexact=supervisor_param)
-                | Q(supervisor__usuario__nombre__icontains=supervisor_param)
-                | Q(supervisor_id=int(supervisor_param) if supervisor_param.isdigit() else -1)
-            )
+            queryset = filtrar_por_supervisor_respuesta(queryset, supervisor_param)
 
         contrato_param = request.query_params.get('contrato') or request.query_params.get('contract_id')
         if contrato_param:
@@ -243,25 +239,6 @@ class TicketListCreateView(APIView):
 
         contrato = contrato_vigente
 
-        # 3. Resolver Supervisor (se asigna el supervisor del contrato vigente)
-        supervisor = contrato_vigente.supervisor
-        if not supervisor:
-            if val.get('supervisor_id'):
-                supervisor = Supervisor.objects.filter(pk=val['supervisor_id'], empresa=empresa).first()
-            elif val.get('supervisor_rut'):
-                rut_sup = val['supervisor_rut'].replace('.', '').replace('-', '').strip()
-                supervisor = Supervisor.objects.filter(
-                    empresa=empresa
-                ).filter(
-                    Q(usuario__rut__iexact=val['supervisor_rut']) | Q(usuario__rut__icontains=rut_sup)
-                ).first()
-
-        if not supervisor:
-            return Response(
-                {"supervisor_rut": "El contrato vigente no tiene un supervisor asignado."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
         # 4. Resolver Área
         area = None
         if val.get('area_id'):
@@ -304,7 +281,6 @@ class TicketListCreateView(APIView):
             creador=user,
             empresa=empresa,
             area=area,
-            supervisor=supervisor,
             prioridad=prioridad,
             descripcion=val['descripcion'],
             fecha_observacion=fecha_obs,
@@ -628,10 +604,7 @@ class ReporteTicketsView(APIView):
 
         supervisor = request.query_params.get('supervisor')
         if supervisor:
-            queryset = queryset.filter(
-                Q(supervisor__usuario__rut__iexact=supervisor)
-                | Q(supervisor__usuario__nombre__icontains=supervisor)
-            )
+            queryset = filtrar_por_supervisor_respuesta(queryset, supervisor)
 
         contrato = request.query_params.get('contrato')
         if contrato:
@@ -769,3 +742,15 @@ class BorradorAdjuntoView(APIView):
         adjunto = get_object_or_404(AdjuntoBorrador, pk=archivo_id, borrador=borrador)
         adjunto.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class SupervisoresRespuestaListView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(summary='Listar autores de respuestas en tickets visibles', responses={200: UsuarioResumenSerializer(many=True)})
+    def get(self, request):
+        respuestas = TicketActuacion.objects.filter(
+            ticket__in=tickets_visibles(request.user), tipo=TipoActuacion.RESPUESTA_EMPRESA,
+        )
+        usuarios = Usuario.objects.filter(pk__in=respuestas.values('usuario_id')).order_by('nombre', 'pk')
+        return Response(UsuarioResumenSerializer(usuarios, many=True).data)

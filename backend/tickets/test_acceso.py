@@ -3,13 +3,14 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from django.contrib import admin
+from django.core import mail
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import RequestFactory, override_settings
 from django.utils import timezone
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.test import APITestCase
 
-from configuracion.models import Area, Prioridad
+from configuracion.models import Area, Prioridad, DestinatarioNotificacion
 from contratos.models import Empresa, Supervisor, Contrato, OrdenCompra
 from usuarios.models import Usuario, RolUsuario
 from .models import (
@@ -17,7 +18,7 @@ from .models import (
     Notificacion, EstadoTicket, TipoActuacion, TipoAdjunto,
     BorradorTicket, FotoBorrador,
 )
-from .servicios import registrar_actuacion_servicio, notificar_evento_servicio, calcular_fecha_vencimiento
+from .servicios import registrar_actuacion_servicio, notificar_evento_servicio, calcular_fecha_vencimiento, crear_ticket_servicio
 
 
 @override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
@@ -50,11 +51,11 @@ class AccesoTicketsTests(APITestCase):
         cls.perfil_otra = Supervisor.objects.create(usuario=cls.sup_otra, empresa=cls.otra_empresa)
         hoy = timezone.localdate()
         cls.contrato = Contrato.objects.create(
-            codigo='CT-UNO', nombre='Contrato Uno', empresa=cls.empresa, supervisor=cls.perfil1,
+            codigo='CT-UNO', nombre='Contrato Uno', empresa=cls.empresa,
             fecha_inicio=hoy - timedelta(days=5), fecha_termino=hoy + timedelta(days=30),
         )
         cls.otro_contrato = Contrato.objects.create(
-            codigo='CT-DOS', nombre='Contrato Dos', empresa=cls.otra_empresa, supervisor=cls.perfil_otra,
+            codigo='CT-DOS', nombre='Contrato Dos', empresa=cls.otra_empresa,
             fecha_inicio=hoy - timedelta(days=5), fecha_termino=hoy + timedelta(days=30),
         )
         cls.orden = OrdenCompra.objects.create(
@@ -253,7 +254,7 @@ class AccesoTicketsTests(APITestCase):
     def test_supervisores_ven_contratos_y_ordenes_solo_de_su_empresa(self):
         otro = Contrato.objects.create(
             codigo='CT-UNO-ANTERIOR', nombre='Contrato anterior', empresa=self.empresa,
-            supervisor=self.perfil2, fecha_inicio=timezone.localdate() - timedelta(days=90),
+             fecha_inicio=timezone.localdate() - timedelta(days=90),
             fecha_termino=timezone.localdate() - timedelta(days=60),
         )
         self.client.force_authenticate(self.sup1)
@@ -338,6 +339,124 @@ class AccesoTicketsTests(APITestCase):
     def _accion(self, usuario, accion, **datos):
         self.client.force_authenticate(usuario)
         return self.client.post(f'/api/tickets/{self.t1.codigo}/{accion}/', datos)
+
+    def test_filtro_identifica_autor_real_y_conserva_respuestas_de_cuentas_inactivas(self):
+        self._accion(self.sup2, 'actuaciones', tipo='RESPUESTA', texto='Respondió el segundo supervisor')
+        self.client.force_authenticate(self.sup1)
+        self.client.post(f'/api/tickets/{self.t2.codigo}/actuaciones/', {'tipo': 'RESPUESTA', 'texto': 'Otra área'})
+        self.perfil2.empresa = self.otra_empresa
+        self.perfil2.save()
+        self.sup2.is_active = False
+        self.sup2.save()
+        self.client.force_authenticate(self.creador)
+        catalogo = self.client.get('/api/supervisores-respuesta/').data
+        self.assertEqual([s['id'] for s in catalogo], [self.sup2.pk])
+        for ruta in ('/api/tickets/', '/api/tickets/reporte/', '/api/dashboard/'):
+            respuesta = self.client.get(ruta, {'supervisor': str(self.sup2.pk)})
+            self.assertEqual(respuesta.status_code, 200)
+            self.assertEqual(respuesta.data.get('count', respuesta.data.get('total')), 1)
+        self.assertEqual(self.client.get('/api/tickets/', {'supervisor': str(self.sup1.pk)}).data['count'], 0)
+        detalle = self.client.get(f'/api/tickets/{self.t1.codigo}/').data
+        self.assertEqual(detalle['respondido_por'][0]['id'], self.sup2.pk)
+        respuesta = next(a for a in detalle['actuaciones'] if a['tipo'] == 'RESPUESTA')
+        self.assertEqual(respuesta['autor']['empresa'], self.empresa.nombre)
+
+    def test_avisos_dinamicos_deduplican_y_respetan_bajas_y_alcance(self):
+        for correo in (self.sup2.email.upper(), self.creador.email.upper(), self.otro_creador.email, 'seguimiento@municipio.cl'):
+            DestinatarioNotificacion.objects.create(nombre='Avisos', correo=correo)
+        notificar_evento_servicio(self.t1, TipoActuacion.CREACION, 'Creación', actor=self.creador)
+        correos = [c.lower() for c in mail.outbox[-1].to]
+        self.assertEqual(set(correos), {self.sup1.email, self.sup2.email, 'seguimiento@municipio.cl'})
+        self.assertEqual(len(correos), len(set(correos)))
+        nuevo = Usuario.objects.create_user(email='nuevo-supervisor@test.cl', nombre='Nuevo', rol=RolUsuario.SUPERVISOR_EMPRESA)
+        Supervisor.objects.create(usuario=nuevo, empresa=self.empresa)
+        self.perfil1.activo = False
+        self.perfil1.save()
+        self.sup2.is_active = False
+        self.sup2.save()
+        DestinatarioNotificacion.objects.create(nombre='Antiguo', correo=self.sup1.email)
+        notificar_evento_servicio(self.t1, TipoActuacion.RECORDATORIO, 'Recordatorio', actor=self.creador)
+        correos = {c.lower() for c in mail.outbox[-1].to}
+        self.assertEqual(correos, {nuevo.email, 'seguimiento@municipio.cl'})
+        self.assertTrue(Notificacion.objects.filter(usuario=nuevo, tipo=TipoActuacion.RECORDATORIO).exists())
+
+    def test_cuenta_con_respuestas_se_desactiva_sin_borrar_su_autoria(self):
+        Ticket.objects.filter(supervisor=self.perfil2).update(supervisor=None)
+        self._accion(self.sup2, 'actuaciones', tipo='RESPUESTA', texto='Autor conservado')
+        self.client.force_authenticate(self.admin)
+        respuesta = self.client.delete(f'/api/configuracion/admin/usuarios/{self.sup2.pk}/')
+        self.assertEqual(respuesta.status_code, 400)
+        self.assertTrue(self.t1.actuaciones.filter(usuario=self.sup2, tipo=TipoActuacion.RESPUESTA_EMPRESA).exists())
+
+    def test_equipo_automatico_sin_supervisor_individual_y_referencia_historica(self):
+        hoy = timezone.localdate()
+        self.contrato.fecha_termino = hoy - timedelta(days=1)
+        self.contrato.save()
+        self.client.force_authenticate(self.admin)
+        respuesta = self.client.post('/api/contratos/', {
+            'codigo': 'CT-EQUIPO', 'nombre': 'Equipo automático', 'empresa_rut': self.empresa.rut,
+            'fecha_inicio': hoy.isoformat(), 'fecha_termino': (hoy + timedelta(days=30)).isoformat(),
+        }, format='json')
+        self.assertEqual(respuesta.status_code, 201)
+        self.assertNotIn('supervisor_id', respuesta.data)
+        self.assertEqual({s['id'] for s in respuesta.data['supervisores_empresa']}, {self.perfil1.pk, self.perfil2.pk})
+        self.client.force_authenticate(self.creador)
+        respuesta = self.client.post('/api/tickets/', {
+            'empresa_id': self.empresa.pk, 'prioridad': 'Normal', 'descripcion': 'Sin asignación individual',
+            'fecha_observacion': hoy.isoformat(),
+        }, format='json')
+        self.assertEqual(respuesta.status_code, 201)
+        ticket = Ticket.objects.get(pk=respuesta.data['id'])
+        self.assertIsNone(ticket.supervisor_id)
+        self.assertEqual({s['id'] for s in respuesta.data['supervisores_empresa']}, {self.perfil1.pk, self.perfil2.pk})
+        self.assertEqual(set(ticket.notificaciones.values_list('usuario_id', flat=True)), {self.sup1.pk, self.sup2.pk})
+        self.client.force_authenticate(self.sup2)
+        self.assertEqual(self.client.get(f'/api/tickets/{ticket.codigo}/').status_code, 200)
+        self.assertEqual(self.client.get(f'/api/tickets/{ticket.codigo}/timeline.pdf').status_code, 200)
+        self.t1.refresh_from_db()
+        self.assertEqual(self.t1.supervisor_id, self.perfil1.pk)
+
+    def test_emision_exige_perfil_y_cuenta_activos_de_la_empresa(self):
+        self.perfil1.activo = False
+        self.perfil1.save()
+        self.sup2.is_active = False
+        self.sup2.save()
+        self.client.force_authenticate(self.creador)
+        respuesta = self.client.post('/api/tickets/', {
+            'empresa_id': self.empresa.pk, 'prioridad': 'Normal', 'descripcion': 'No debe emitirse',
+            'fecha_observacion': timezone.localdate().isoformat(),
+        }, format='json')
+        self.assertEqual(respuesta.status_code, 400)
+        self.assertIn('no cuenta con supervisores activos', str(respuesta.data['detail']))
+        self.assertEqual(Ticket.objects.count(), 4)
+        catalogo = self.client.get('/api/auth/supervisores/', {'empresa_id': self.empresa.pk})
+        self.assertEqual(catalogo.data, [])
+        with self.assertRaises(ValidationError):
+            crear_ticket_servicio(
+                creador=self.creador, empresa=self.empresa, area=self.obras, prioridad=self.prioridad,
+                descripcion='Validación del servicio', fecha_observacion=timezone.localdate(),
+            )
+
+    def test_borrador_sin_equipo_y_validacion_al_emitir(self):
+        Supervisor.objects.filter(empresa=self.empresa).update(activo=False)
+        self.client.force_authenticate(self.creador)
+        datos = {
+            'empresa_id': self.empresa.pk, 'prioridad': 'Normal', 'descripcion': 'Borrador sin equipo',
+            'fecha_observacion': timezone.localdate().isoformat(), 'es_borrador': True,
+        }
+        respuesta = self.client.post('/api/tickets/', datos, format='json')
+        self.assertEqual(respuesta.status_code, 201)
+        borrador = Ticket.objects.get(pk=respuesta.data['id'])
+        self.assertTrue(borrador.es_borrador)
+        self.assertFalse(borrador.notificaciones.exists())
+        borrador.es_borrador = False
+        from django.core.exceptions import ValidationError as ErrorModelo
+        with self.assertRaises(ErrorModelo):
+            borrador.full_clean()
+        datos['es_borrador'] = False
+        self.assertEqual(self.client.post('/api/tickets/', datos, format='json').status_code, 400)
+        Supervisor.objects.filter(pk=self.perfil1.pk).update(activo=True)
+        self.assertEqual(self.client.post('/api/tickets/', datos, format='json').status_code, 201)
 
     def test_integracion_contrato_plazo_prioridad_cierre_y_renovacion(self):
         hoy = timezone.localdate()

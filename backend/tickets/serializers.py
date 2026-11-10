@@ -5,7 +5,7 @@ from django.db.models import Prefetch
 
 from configuracion.models import Area, Prioridad
 from contratos.models import Empresa, Supervisor, Contrato
-from contratos.serializers import ContratoDetailSerializer
+from contratos.serializers import ContratoDetailSerializer, SupervisorSerializer
 from usuarios.models import Usuario, RolUsuario
 from .models import (
     Ticket,
@@ -132,7 +132,10 @@ class ActuacionSerializer(serializers.ModelSerializer):
   def get_autor(self, obj):
     if not obj.usuario:
       return None
-    return AutorActuacionSerializer(obj.usuario, context=self.context).data
+    autor = AutorActuacionSerializer(obj.usuario, context=self.context).data
+    if obj.tipo == TipoActuacion.RESPUESTA_EMPRESA:
+      autor.update(rol='EMPRESA', cargo='', empresa=obj.ticket.empresa.nombre)
+    return autor
 
 
 class ActuacionRecienteSerializer(ActuacionSerializer):
@@ -161,6 +164,8 @@ class UsuarioResumenSerializer(serializers.Serializer):
 
 
 class TicketListSerializer(serializers.ModelSerializer):
+  supervisores_empresa = SupervisorSerializer(source='empresa.supervisores_activos', many=True, read_only=True)
+  respondido_por = serializers.SerializerMethodField()
   prioridad = serializers.SerializerMethodField()
   empresa = serializers.SerializerMethodField()
   contrato = serializers.SerializerMethodField()
@@ -188,6 +193,8 @@ class TicketListSerializer(serializers.ModelSerializer):
         'contrato',
         'area',
         'supervisor',
+        'supervisores_empresa',
+        'respondido_por',
         'fecha_observacion',
         'descripcion',
         'plazo_dias',
@@ -218,9 +225,14 @@ class TicketListSerializer(serializers.ModelSerializer):
     sup_user = obj.supervisor.usuario if obj.supervisor else None
     return {
         'id': sup_user.id if sup_user else (obj.supervisor.id if obj.supervisor else 0),
-        'nombre': sup_user.nombre if sup_user else (obj.supervisor.nombre_contacto or 'Supervisor'),
+        'nombre': sup_user.nombre if sup_user else 'Sin referencia individual',
         'rut': sup_user.rut if sup_user else None,
     }
+
+  @extend_schema_field(UsuarioResumenSerializer(many=True))
+  def get_respondido_por(self, obj) -> list[dict]:
+    respuestas = obj.actuaciones.filter(tipo=TipoActuacion.RESPUESTA_EMPRESA)
+    return list(Usuario.objects.filter(pk__in=respuestas.values('usuario_id')).order_by('nombre', 'pk').values('id', 'nombre', 'rut'))
 
   def get_creador(self, obj):
     return {
@@ -287,8 +299,6 @@ class TicketDetailSerializer(TicketListSerializer):
 class CrearTicketSerializer(serializers.Serializer):
   empresa_rut = serializers.CharField(required=False)
   empresa_id = serializers.IntegerField(required=False)
-  supervisor_rut = serializers.CharField(required=False)
-  supervisor_id = serializers.IntegerField(required=False)
   contrato = serializers.CharField(required=False, allow_blank=True)
   contrato_id = serializers.IntegerField(required=False)
   area = serializers.CharField(required=False)

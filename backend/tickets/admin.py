@@ -48,11 +48,13 @@ class TicketAdjuntoInline(admin.TabularInline):
 
 @admin.register(Ticket)
 class TicketAdmin(SoloAdministradorTicketsMixin, admin.ModelAdmin):
+    exclude = ['supervisor']
+    list_select_related = ('empresa', 'supervisor__usuario')
     list_display = [
         'codigo',
         'empresa',
         'area',
-        'supervisor',
+        'equipo_empresa',
         'prioridad',
         'estado',
         'fecha_observacion',
@@ -68,9 +70,19 @@ class TicketAdmin(SoloAdministradorTicketsMixin, admin.ModelAdmin):
         'fecha_creacion',
         'created_at',
         'updated_at',
+        'equipo_empresa',
+        'referencia_supervisor',
     ]
     inlines = [TicketParticipanteInline, TicketActuacionInline, TicketAdjuntoInline]
     date_hierarchy = 'fecha_creacion'
+
+    @admin.display(description='Supervisores actuales de la empresa')
+    def equipo_empresa(self, obj):
+        return ', '.join(s.usuario.nombre for s in obj.empresa.supervisores_activos) if obj and obj.empresa_id else '—'
+
+    @admin.display(description='Referencia individual histórica')
+    def referencia_supervisor(self, obj):
+        return obj.supervisor.usuario.nombre if obj and obj.supervisor_id else '—'
 
 
 @admin.register(TicketActuacion)
