@@ -73,8 +73,8 @@ El comando `poblar_datos_iniciales` registra las siguientes credenciales para ac
 | :--- | :--- | :--- | :--- |
 | **Administrador** | `admin@nacimiento.cl` | `admin1234` | Panel administrativo `/admin/`, módulo admin y gestión total |
 | **Director Municipal** | `director.obras@nacimiento.cl` | `director1234` | Visar conformidad técnica, cerrar tickets y generar enlaces |
-| **Inspectora Municipal** | `carolina.vega@nacimiento.cl` | `carolina1234` | Crear observaciones y visar conformidad |
-| **Inspector Municipal** | `jorge.paredes@nacimiento.cl` | `jorge1234` | Crear observaciones de fiscalización en terreno |
+| **Usuario municipal** | `carolina.vega@nacimiento.cl` | `carolina1234` | Crear observaciones y visar conformidad |
+| **Usuario municipal** | `jorge.paredes@nacimiento.cl` | `jorge1234` | Crear observaciones de fiscalización en terreno |
 | **Supervisor Contratista** | `patricia.munoz@losandes.cl` | `supervisor1234` | Constructora Los Andes: responder observaciones y adjuntar evidencias |
 | **Supervisor Contratista** | `carlos.herrera@pavimentosurbanos.cl` | `supervisor1234` | Pavimentos Urbanos |
 
@@ -107,7 +107,7 @@ actividad histórica. Al actualizar una instalación existente:
 
 1. Aplicar las migraciones con `docker compose exec web python manage.py migrate`
    (el arranque del contenedor también las aplica).
-2. Entrar como administrador y completar el área de los directores e inspectores
+2. Entrar como administrador y completar el área de los directores y usuarios municipales
    señalados como pendientes en **Admin → Usuarios internos**.
 3. Revisar las asignaciones antes de incorporar las restricciones de acceso de la fase 2.
 
@@ -128,7 +128,7 @@ dashboard, reportes JSON/PDF, enlaces de consulta, archivos y notificaciones.
 
 | Perfil | Tickets visibles | Participación |
 | :--- | :--- | :--- |
-| Inspector municipal | Publicados de su área activa y sus propios borradores de esa área | En los tickets que creó |
+| Usuario municipal | Publicados de su área activa y sus propios borradores de esa área | En los tickets que creó |
 | Director municipal | Publicados de su área activa y sus propios borradores de esa área | En los tickets visibles de su área |
 | Supervisor de empresa activo | Todos los publicados de su empresa | Comentarios y respuestas, aunque otro supervisor esté asignado |
 | Administrador | Todas las áreas | Intervención administrativa |
@@ -204,7 +204,7 @@ el nombre y la ayuda del campo referencial. Se aplica automáticamente al arranc
 el backend. Para actualizar estas fases se deben reconstruir backend y frontend.
 La validación integrada cubre prórroga, prioridad, respuesta de otro supervisor,
 conformidad, cierre, reapertura, renovación y conservación del vínculo histórico.
-La revisión de las denominaciones Director/Inspector permanece pendiente aparte.
+Los roles Director y Usuario municipal se conservan separados; el frontend muestra la etiqueta Usuario municipal.
 
 ### Ejecución de pruebas
 

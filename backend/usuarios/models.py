@@ -14,7 +14,7 @@ def validar_area_usuario(rol, area):
     if rol == RolUsuario.SUPERVISOR_EMPRESA and area is not None:
         raise ValidationError({'area': 'Los supervisores se vinculan a una empresa, no a un área municipal.'})
     if rol in (RolUsuario.DIRECTOR, RolUsuario.USUARIO_MUNICIPAL) and area is None:
-        raise ValidationError({'area': 'Selecciona un área municipal para el director o inspector.'})
+        raise ValidationError({'area': 'Selecciona un área para el director o usuario municipal.'})
     if area is not None and not area.activo:
         raise ValidationError({'area': 'Selecciona un área municipal activa.'})
 

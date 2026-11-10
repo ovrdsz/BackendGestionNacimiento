@@ -12,6 +12,11 @@ class UsuarioAdmin(BaseUserAdmin):
     search_fields = ('email', 'nombre', 'rut')
     ordering = ('nombre',)
 
+    def formfield_for_foreignkey(self, db_field, request, **kwargs):
+        if db_field.name == 'area':
+            kwargs['help_text'] = 'Dirección o unidad municipal. Obligatoria para directores y usuarios municipales.'
+        return super().formfield_for_foreignkey(db_field, request, **kwargs)
+
     fieldsets = (
         (None, {'fields': ('email', 'password')}),
         ('Información Personal', {'fields': ('nombre', 'rut')}),
