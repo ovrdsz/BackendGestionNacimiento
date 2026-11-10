@@ -1,8 +1,10 @@
 from django.db import transaction
+from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
 from rest_framework.validators import UniqueValidator
 from contratos.models import Empresa, Supervisor
-from usuarios.models import RolUsuario, Usuario
+from usuarios.models import RolUsuario, Usuario, validar_area_usuario
+from usuarios.serializers import AreaResumenSerializer
 from .models import Area, Prioridad, Feriado, ParametroSistema, DestinatarioNotificacion
 
 
@@ -57,6 +59,13 @@ class AdminUsuarioSerializer(serializers.ModelSerializer):
     cargo = serializers.CharField(write_only=True, required=False, allow_blank=True)
     empresa_rut = serializers.CharField(write_only=True, required=False, allow_blank=True)
     empresa = serializers.SerializerMethodField()
+    area_id = serializers.PrimaryKeyRelatedField(
+        source='area',
+        queryset=Area.objects.all(),
+        required=False,
+        allow_null=True,
+    )
+    area = AreaResumenSerializer(read_only=True, allow_null=True)
     password = serializers.CharField(write_only=True, required=False, min_length=8)
 
     ROLES_POR_CARGO = {
@@ -75,6 +84,7 @@ class AdminUsuarioSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'nombre', 'correo', 'rut', 'rol', 'cargo', 'empresa',
             'empresa_rut', 'is_active', 'password',
+            'area_id', 'area',
         ]
 
     def validate(self, attrs):
@@ -118,6 +128,12 @@ class AdminUsuarioSerializer(serializers.ModelSerializer):
                     'cargo': 'Selecciona un cargo municipal válido.'
                 })
             attrs['rol'] = rol
+
+        area = attrs.get('area', self.instance.area if self.instance else None)
+        try:
+            validar_area_usuario(attrs['rol'], area)
+        except DjangoValidationError as error:
+            raise serializers.ValidationError({'area_id': error.message_dict['area']})
 
         attrs.pop('cargo', None)
         attrs.pop('empresa_rut', None)

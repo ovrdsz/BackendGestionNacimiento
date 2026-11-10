@@ -9,11 +9,19 @@ class EmpresaResumenSerializer(serializers.Serializer):
     nombre = serializers.CharField()
 
 
+class AreaResumenSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    nombre = serializers.CharField()
+    activa = serializers.BooleanField(source='activo')
+
+
 class UsuarioSerializer(serializers.ModelSerializer):
     correo = serializers.EmailField(source='email', read_only=True)
     rol_frontend = serializers.SerializerMethodField()
     cargo = serializers.SerializerMethodField()
     empresa = serializers.SerializerMethodField()
+    area_id = serializers.IntegerField(read_only=True, allow_null=True)
+    area = AreaResumenSerializer(read_only=True, allow_null=True)
 
     class Meta:
         model = Usuario
@@ -28,6 +36,8 @@ class UsuarioSerializer(serializers.ModelSerializer):
             'puede_dar_conformidad',
             'puede_reabrir',
             'empresa',
+            'area_id',
+            'area',
             'is_active',
         ]
 

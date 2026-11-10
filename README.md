@@ -93,6 +93,35 @@ El backend cuenta con documentación OpenAPI 3 generada automáticamente mediant
 
 ## Pruebas y Tareas Programadas
 
+### Asignación de áreas municipales (fase 1)
+
+Los usuarios municipales y directores tienen una única dirección o unidad municipal,
+asignable desde **Admin → Usuarios internos → Área municipal** o desde Django Admin.
+Al crear o editar esas cuentas se exige un área activa. Para administradores es opcional;
+los supervisores se vinculan a su empresa y no reciben un área municipal en su cuenta.
+El área habitual del perfil de supervisor se conserva como un dato independiente.
+
+La migración `usuarios.0002_usuario_area` agrega la relación sin modificar cuentas,
+contraseñas, roles ni tickets existentes. No asigna áreas a partir de nombres o de
+actividad histórica. Al actualizar una instalación existente:
+
+1. Aplicar las migraciones con `docker compose exec web python manage.py migrate`
+   (el arranque del contenedor también las aplica).
+2. Entrar como administrador y completar el área de los directores e inspectores
+   señalados como pendientes en **Admin → Usuarios internos**.
+3. Revisar las asignaciones antes de incorporar las restricciones de acceso de la fase 2.
+
+Las cuentas pendientes conservan su inicio de sesión durante esta fase. No se puede
+eliminar un área vinculada a usuarios o tickets; una cuenta asignada a un área
+desactivada debe reasignarse a una activa al editarla. El comando de datos de prueba
+completa las áreas de los funcionarios de demostración sin reemplazar asignaciones existentes.
+
+La API administrativa devuelve `area_id` y `area: {id, nombre, activa}`. Para asignar
+o cambiar un área se envía `area_id` al crear o editar el usuario. El perfil de sesión
+(`/api/auth/login/` y `/api/auth/me/`) incluye los mismos datos de área.
+
+### Ejecución de pruebas
+
 ```bash
 # Ejecutar suite de pruebas unitarias y de integración
 docker compose exec web python manage.py test

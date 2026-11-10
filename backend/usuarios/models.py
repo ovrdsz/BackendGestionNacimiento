@@ -1,4 +1,5 @@
 from django.contrib.auth.models import AbstractBaseUser, BaseUserManager, PermissionsMixin
+from django.core.exceptions import ValidationError
 from django.db import models
 
 
@@ -7,6 +8,15 @@ class RolUsuario(models.TextChoices):
     DIRECTOR = 'director', 'Director'
     USUARIO_MUNICIPAL = 'usuario_municipal', 'Usuario Municipal'
     SUPERVISOR_EMPRESA = 'supervisor_empresa', 'Supervisor de Empresa'
+
+
+def validar_area_usuario(rol, area):
+    if rol == RolUsuario.SUPERVISOR_EMPRESA and area is not None:
+        raise ValidationError({'area': 'Los supervisores se vinculan a una empresa, no a un área municipal.'})
+    if rol in (RolUsuario.DIRECTOR, RolUsuario.USUARIO_MUNICIPAL) and area is None:
+        raise ValidationError({'area': 'Selecciona un área municipal para el director o inspector.'})
+    if area is not None and not area.activo:
+        raise ValidationError({'area': 'Selecciona un área municipal activa.'})
 
 
 class UsuarioManager(BaseUserManager):
@@ -54,6 +64,15 @@ class Usuario(AbstractBaseUser, PermissionsMixin):
         default=RolUsuario.USUARIO_MUNICIPAL,
         verbose_name='Rol',
     )
+    area = models.ForeignKey(
+        'configuracion.Area',
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name='usuarios',
+        verbose_name='Área municipal',
+        help_text='Dirección o unidad municipal. Obligatoria para directores e inspectores.',
+    )
     puede_dar_conformidad = models.BooleanField(
         default=False,
         verbose_name='Puede dar conformidad y cerrar tickets',
@@ -82,6 +101,10 @@ class Usuario(AbstractBaseUser, PermissionsMixin):
 
     def __str__(self):
         return f"{self.nombre} ({self.get_rol_display()}) - {self.email}"
+
+    def clean(self):
+        super().clean()
+        validar_area_usuario(self.rol, self.area)
 
     @property
     def supervisor_perfil(self):

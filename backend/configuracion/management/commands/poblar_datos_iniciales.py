@@ -113,6 +113,8 @@ class Command(BaseCommand):
             },
         )
         director_user.set_password("director1234")
+        if director_user.area_id is None:
+            director_user.area = areas_dict["Obras Municipales"]
         director_user.save()
 
         carolina_user, _ = Usuario.objects.get_or_create(
@@ -127,6 +129,8 @@ class Command(BaseCommand):
             },
         )
         carolina_user.set_password("carolina1234")
+        if carolina_user.area_id is None:
+            carolina_user.area = areas_dict["Obras Municipales"]
         carolina_user.save()
 
         jorge_user, _ = Usuario.objects.get_or_create(
@@ -141,6 +145,8 @@ class Command(BaseCommand):
             },
         )
         jorge_user.set_password("jorge1234")
+        if jorge_user.area_id is None:
+            jorge_user.area = areas_dict["Obras Municipales"]
         jorge_user.save()
 
         # 6. Empresas contratistas

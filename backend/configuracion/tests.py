@@ -1,7 +1,12 @@
+from io import StringIO
+
+from django.core.management import call_command
+from django.test import TestCase
 from rest_framework import status
 from rest_framework.test import APITestCase
 
 from contratos.models import Empresa, Supervisor
+from configuracion.models import Area
 from usuarios.models import RolUsuario, Usuario
 
 
@@ -21,6 +26,7 @@ class AdminUsuariosAPITestCase(APITestCase):
             rut='77987654-3',
             nombre='Servicios Test Ltda.',
         )
+        self.area = Area.objects.create(nombre='Obras Municipales')
         self.client.force_authenticate(user=self.admin)
 
     def test_listado_usa_roles_y_empresa_del_frontend(self):
@@ -29,6 +35,7 @@ class AdminUsuariosAPITestCase(APITestCase):
             password='password123',
             nombre='Inspectora',
             rol=RolUsuario.USUARIO_MUNICIPAL,
+            area=self.area,
         )
         supervisor = Usuario.objects.create_user(
             email='supervisor@test.cl',
@@ -44,6 +51,11 @@ class AdminUsuariosAPITestCase(APITestCase):
         usuarios = {usuario['correo']: usuario for usuario in response.data}
         self.assertEqual(usuarios['inspector@test.cl']['rol'], 'MUNICIPAL')
         self.assertEqual(usuarios['inspector@test.cl']['cargo'], 'INSPECTOR')
+        self.assertEqual(usuarios['inspector@test.cl']['area_id'], self.area.id)
+        self.assertEqual(usuarios['inspector@test.cl']['area'], {
+            'id': self.area.id, 'nombre': self.area.nombre, 'activa': True,
+        })
+        self.assertIsNone(usuarios['supervisor@test.cl']['area'])
         self.assertEqual(
             usuarios['supervisor@test.cl']['empresa'],
             {
@@ -63,6 +75,7 @@ class AdminUsuariosAPITestCase(APITestCase):
                 'rut': '12345678-5',
                 'rol': 'MUNICIPAL',
                 'cargo': 'INSPECTOR',
+                'area_id': self.area.id,
                 'password': 'password123',
                 'is_active': True,
             },
@@ -72,6 +85,7 @@ class AdminUsuariosAPITestCase(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         usuario = Usuario.objects.get(email='nuevo@test.cl')
         self.assertEqual(usuario.rol, RolUsuario.USUARIO_MUNICIPAL)
+        self.assertEqual(usuario.area, self.area)
         self.assertTrue(usuario.check_password('password123'))
         self.assertEqual(response.data['rol'], 'MUNICIPAL')
         self.assertEqual(response.data['cargo'], 'INSPECTOR')
@@ -121,3 +135,97 @@ class AdminUsuariosAPITestCase(APITestCase):
         response = self.client.get('/api/configuracion/admin/usuarios/')
 
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_exige_area_a_directores_e_inspectores(self):
+        for cargo in ('DIRECTOR', 'INSPECTOR'):
+            with self.subTest(cargo=cargo):
+                response = self.client.post('/api/configuracion/admin/usuarios/', {
+                    'nombre': 'Municipal', 'correo': f'{cargo}@test.cl',
+                    'rol': 'MUNICIPAL', 'cargo': cargo, 'password': 'password123',
+                }, format='json')
+                self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+                self.assertIn('area_id', response.data)
+                self.assertFalse(Usuario.objects.filter(email=f'{cargo}@test.cl').exists())
+
+    def test_rechaza_area_inactiva_o_inexistente(self):
+        inactiva = Area.objects.create(nombre='Unidad inactiva', activo=False)
+        for area_id in (inactiva.id, inactiva.id + 1000):
+            with self.subTest(area_id=area_id):
+                response = self.client.post('/api/configuracion/admin/usuarios/', {
+                    'nombre': 'Directora', 'correo': 'directora@test.cl',
+                    'rol': 'MUNICIPAL', 'cargo': 'DIRECTOR', 'password': 'password123',
+                    'area_id': area_id,
+                }, format='json')
+                self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+                self.assertIn('area_id', response.data)
+
+    def test_asigna_y_cambia_area_de_cuenta_existente(self):
+        usuario = Usuario.objects.create_user(
+            email='legado@test.cl', nombre='Directora existente',
+            password='password123', rol=RolUsuario.DIRECTOR,
+        )
+        ruta = f'/api/configuracion/admin/usuarios/{usuario.id}/'
+        for area in (self.area, Area.objects.create(nombre='Tránsito')):
+            with self.subTest(area=area.nombre):
+                response = self.client.patch(ruta, {'area_id': area.id}, format='json')
+                self.assertEqual(response.status_code, status.HTTP_200_OK)
+                usuario.refresh_from_db()
+                self.assertEqual(usuario.area, area)
+                self.assertEqual(response.data['area']['nombre'], area.nombre)
+                self.assertTrue(usuario.check_password('password123'))
+
+        response = self.client.patch(ruta, {'nombre': 'Nuevo nombre'}, format='json')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        usuario.refresh_from_db()
+        self.assertEqual(usuario.area, area)
+
+        response = self.client.patch(ruta, {'area_id': None}, format='json')
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        usuario.refresh_from_db()
+        self.assertEqual(usuario.area, area)
+
+    def test_administrador_puede_no_tener_area(self):
+        response = self.client.post('/api/configuracion/admin/usuarios/', {
+            'nombre': 'Administrador', 'correo': 'otro-admin@test.cl',
+            'rol': 'MUNICIPAL', 'cargo': 'ADMINISTRADOR', 'password': 'password123',
+            'area_id': None,
+        }, format='json')
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertIsNone(response.data['area'])
+
+    def test_supervisor_no_puede_tener_area_municipal(self):
+        response = self.client.post('/api/configuracion/admin/usuarios/', {
+            'nombre': 'Supervisor', 'correo': 'supervisor-area@test.cl',
+            'rol': 'EMPRESA', 'empresa_rut': self.empresa.rut,
+            'password': 'password123', 'area_id': self.area.id,
+        }, format='json')
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('area_id', response.data)
+        self.assertFalse(Usuario.objects.filter(email='supervisor-area@test.cl').exists())
+
+    def test_no_permite_eliminar_area_asignada(self):
+        self.admin.area = self.area
+        self.admin.save()
+        response = self.client.delete(f'/api/configuracion/areas/{self.area.id}/')
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertTrue(Area.objects.filter(pk=self.area.id).exists())
+
+
+class DatosInicialesAreasTestCase(TestCase):
+    def test_datos_iniciales_asignan_area_sin_sobrescribir_asignaciones(self):
+        transito = Area.objects.create(nombre='Tránsito')
+        carolina = Usuario.objects.create_user(
+            email='carolina.vega@nacimiento.cl', nombre='Carolina Vega',
+            rol=RolUsuario.USUARIO_MUNICIPAL, area=transito,
+        )
+
+        call_command('poblar_datos_iniciales', stdout=StringIO())
+
+        carolina.refresh_from_db()
+        self.assertEqual(carolina.area, transito)
+        for correo in ('director.obras@nacimiento.cl', 'jorge.paredes@nacimiento.cl'):
+            self.assertEqual(Usuario.objects.get(email=correo).area.nombre, 'Obras Municipales')
+        self.assertIsNone(Usuario.objects.get(email='admin@nacimiento.cl').area_id)
+        self.assertFalse(Usuario.objects.filter(
+            rol=RolUsuario.SUPERVISOR_EMPRESA, area__isnull=False,
+        ).exists())

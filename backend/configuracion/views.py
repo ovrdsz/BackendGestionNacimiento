@@ -1,4 +1,6 @@
 from rest_framework import generics, status
+from rest_framework.exceptions import ValidationError
+from django.db.models.deletion import ProtectedError
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.permissions import BasePermission, IsAuthenticated
@@ -64,6 +66,14 @@ class AreaDetailView(generics.RetrieveUpdateDestroyAPIView):
     permission_classes = [IsAuthenticated]
     serializer_class = AreaSerializer
     queryset = Area.objects.all()
+
+    def perform_destroy(self, instance):
+        try:
+            instance.delete()
+        except ProtectedError:
+            raise ValidationError({
+                'detail': 'No se puede eliminar un área con usuarios o tickets vinculados.'
+            })
 
 
 @extend_schema(summary="Listar y crear prioridades del sistema")
@@ -158,11 +168,11 @@ class AdminUsuariosListView(generics.ListCreateAPIView):
     pagination_class = None
 
     def get_queryset(self):
-        return Usuario.objects.select_related('perfil_supervisor__empresa').order_by('nombre')
+        return Usuario.objects.select_related('area', 'perfil_supervisor__empresa').order_by('nombre')
 
 
 @extend_schema(summary="Admin: Detalle, modificación y eliminación de usuario")
 class AdminUsuarioDetailView(generics.RetrieveUpdateDestroyAPIView):
     permission_classes = [EsAdministradorMunicipal]
     serializer_class = AdminUsuarioSerializer
-    queryset = Usuario.objects.select_related('perfil_supervisor__empresa')
+    queryset = Usuario.objects.select_related('area', 'perfil_supervisor__empresa')

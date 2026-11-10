@@ -1,8 +1,10 @@
 from django.test import TestCase
+from django.core.exceptions import ValidationError
 from django.urls import reverse
 from rest_framework import status
 
 from usuarios.models import RolUsuario, Usuario
+from configuracion.models import Area
 
 
 class AuthTests(TestCase):
@@ -16,6 +18,8 @@ class AuthTests(TestCase):
         )
 
     def test_login_exitoso(self):
+        self.user.area = Area.objects.create(nombre='Obras Municipales')
+        self.user.save()
         url = reverse('auth_login')
         response = self.client.post(
             url,
@@ -28,6 +32,33 @@ class AuthTests(TestCase):
         self.assertIn('usuario', response.data)
         self.assertEqual(response.data['usuario']['correo'], 'test@nacimiento.cl')
         self.assertEqual(response.data['usuario']['rol'], 'MUNICIPAL')
+        self.assertEqual(response.data['usuario']['area_id'], self.user.area_id)
+        self.assertEqual(response.data['usuario']['area']['nombre'], 'Obras Municipales')
+
+    def test_cuenta_existente_sin_area_puede_iniciar_sesion(self):
+        response = self.client.post(reverse('auth_login'), {
+            'correo': self.user.email, 'password': 'Password123!',
+        }, content_type='application/json')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertIsNone(response.data['usuario']['area'])
+
+    def test_perfil_incluye_area_actualizada(self):
+        from rest_framework.test import APIClient
+
+        self.user.area = Area.objects.create(nombre='Tránsito')
+        self.user.save()
+        client = APIClient()
+        client.force_authenticate(user=self.user)
+        response = client.get(reverse('auth_me'))
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data['area_id'], self.user.area_id)
+
+    def test_validacion_modelo_exige_area_municipal(self):
+        with self.assertRaises(ValidationError) as error:
+            self.user.full_clean()
+        self.assertIn('area', error.exception.message_dict)
+        self.user.area = Area.objects.create(nombre='Obras Municipales')
+        self.user.full_clean()
 
     def test_login_credenciales_invalidas(self):
         url = reverse('auth_login')
