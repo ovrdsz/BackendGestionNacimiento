@@ -8,6 +8,10 @@ from usuarios.serializers import AreaResumenSerializer
 from .models import Area, Prioridad, Feriado, ParametroSistema, DestinatarioNotificacion
 
 
+class ConfiguracionSistemaSerializer(serializers.Serializer):
+    permitir_modificar_fecha = serializers.BooleanField()
+
+
 class AreaSerializer(serializers.ModelSerializer):
     activa = serializers.BooleanField(source='activo', default=True)
 

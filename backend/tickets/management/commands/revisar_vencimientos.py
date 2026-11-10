@@ -13,23 +13,28 @@ class Command(BaseCommand):
         self.stdout.write(f"Iniciando revisión de vencimientos al día {hoy}...")
 
         # Tickets que han superado el plazo y no están cerrados ni con conformidad
+        estados_vencibles = (EstadoTicket.ABIERTO, EstadoTicket.REQUIERE_NUEVA_SUBSANACION)
         tickets_por_vencer = Ticket.objects.filter(
-            estado__in=[
-                EstadoTicket.ABIERTO,
-                EstadoTicket.REQUIERE_NUEVA_SUBSANACION,
-            ],
+            estado__in=estados_vencibles,
             fecha_vencimiento__lte=hoy,
             es_borrador=False,
-        ).select_related('empresa', 'supervisor', 'area')
+        )
+        candidatos = list(tickets_por_vencer.values_list('pk', flat=True))
 
-        total = tickets_por_vencer.count()
+        total = len(candidatos)
         if total == 0:
             self.stdout.write(self.style.SUCCESS("No existen tickets vencidos pendientes de actualización."))
             return
 
         procesados = 0
-        for ticket in tickets_por_vencer:
+        for ticket_id in candidatos:
             with transaction.atomic():
+                ticket = Ticket.objects.select_for_update().filter(
+                    pk=ticket_id, estado__in=estados_vencibles,
+                    fecha_vencimiento__lte=hoy, es_borrador=False,
+                ).first()
+                if ticket is None:
+                    continue
                 estado_anterior = ticket.estado
                 ticket.estado = EstadoTicket.VENCIDO
                 ticket.save(update_fields=['estado', 'updated_at'])

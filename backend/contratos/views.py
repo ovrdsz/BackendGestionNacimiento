@@ -8,6 +8,7 @@ from drf_spectacular.utils import extend_schema, OpenApiParameter, OpenApiTypes
 
 from usuarios.models import RolUsuario
 from usuarios.acceso import empresa_supervisor_id
+from usuarios.permisos import LecturaAutenticadaOAdministrador
 from .models import Empresa, Supervisor, Contrato, OrdenCompra
 from .serializers import (
     EmpresaSerializer,
@@ -25,7 +26,7 @@ class SupervisorSoloLectura(BasePermission):
 
 @extend_schema(summary="Listar y crear empresas contratistas")
 class EmpresaListCreateView(generics.ListCreateAPIView):
-    permission_classes = [IsAuthenticated, SupervisorSoloLectura]
+    permission_classes = [LecturaAutenticadaOAdministrador]
     serializer_class = EmpresaSerializer
     pagination_class = None
 
@@ -38,7 +39,7 @@ class EmpresaListCreateView(generics.ListCreateAPIView):
 
 @extend_schema(summary="Detalle y edición de empresa")
 class EmpresaDetailView(generics.RetrieveUpdateAPIView):
-    permission_classes = [IsAuthenticated, SupervisorSoloLectura]
+    permission_classes = [LecturaAutenticadaOAdministrador]
     serializer_class = EmpresaSerializer
     queryset = Empresa.objects.all()
 
@@ -46,7 +47,7 @@ class EmpresaDetailView(generics.RetrieveUpdateAPIView):
         qs = super().get_queryset()
         if self.request.user.rol == RolUsuario.SUPERVISOR_EMPRESA:
             return qs.filter(pk=empresa_supervisor_id(self.request.user))
-        return qs
+        return qs if self.request.user.rol == RolUsuario.ADMINISTRADOR else qs.filter(activo=True)
 
 
 @extend_schema(summary="Listar supervisores de terreno")

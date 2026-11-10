@@ -3,11 +3,12 @@ from rest_framework.exceptions import ValidationError
 from django.db.models.deletion import ProtectedError
 from rest_framework.views import APIView
 from rest_framework.response import Response
-from rest_framework.permissions import BasePermission, IsAuthenticated
+from rest_framework.permissions import IsAuthenticated
 from drf_spectacular.utils import extend_schema
 
 from usuarios.models import Usuario, RolUsuario
 from usuarios.acceso import es_administrador
+from usuarios.permisos import EsAdministradorMunicipal, LecturaAutenticadaOAdministrador
 from tickets.acceso import tickets_visibles
 from contratos.models import Empresa
 from contratos.serializers import EmpresaSerializer
@@ -20,37 +21,29 @@ from .serializers import (
     DestinatarioNotificacionSerializer,
     ParametroSistemaSerializer,
     AdminUsuarioSerializer,
+    ConfiguracionSistemaSerializer,
 )
-
-
-class EsAdministradorMunicipal(BasePermission):
-    def has_permission(self, request, view):
-        usuario = request.user
-        return bool(
-            usuario
-            and usuario.is_authenticated
-            and es_administrador(usuario)
-        )
+from .servicios import modificacion_fecha_habilitada
 
 
 @extend_schema(summary="Configuración general del sistema")
 class ConfiguracionSistemaView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [EsAdministradorMunicipal]
 
     def get(self, request):
-        param = ParametroSistema.objects.filter(clave='permitir_modificar_fecha').first()
-        permitir = param.valor.lower() in ('true', '1', 'si', 'yes') if param else True
-        return Response({'permitir_modificar_fecha': permitir})
+        return Response({'permitir_modificar_fecha': modificacion_fecha_habilitada()})
 
     def patch(self, request):
-        permitir = request.data.get('permitir_modificar_fecha', True)
+        serializer = ConfiguracionSistemaSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        permitir = serializer.validated_data['permitir_modificar_fecha']
         param, _ = ParametroSistema.objects.get_or_create(
             clave='permitir_modificar_fecha',
             defaults={'descripcion': 'Permite modificar la fecha de observación'}
         )
         param.valor = str(permitir)
         param.save()
-        return Response({'permitir_modificar_fecha': bool(permitir)})
+        return Response({'permitir_modificar_fecha': permitir})
 
 
 @extend_schema(summary="Listar y crear áreas municipales")
@@ -105,7 +98,7 @@ class AreaDetailView(generics.RetrieveUpdateDestroyAPIView):
 
 @extend_schema(summary="Listar y crear prioridades del sistema")
 class PrioridadListView(generics.ListCreateAPIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [LecturaAutenticadaOAdministrador]
     serializer_class = PrioridadSerializer
     pagination_class = None
 
@@ -115,48 +108,57 @@ class PrioridadListView(generics.ListCreateAPIView):
 
 @extend_schema(summary="Detalle, actualización y eliminación de prioridad")
 class PrioridadDetailView(generics.RetrieveUpdateDestroyAPIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [LecturaAutenticadaOAdministrador]
     serializer_class = PrioridadSerializer
     queryset = Prioridad.objects.all()
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        return qs if es_administrador(self.request.user) else qs.filter(activo=True)
 
 
 @extend_schema(summary="Listar y crear feriados legales")
 class FeriadoListView(generics.ListCreateAPIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [LecturaAutenticadaOAdministrador]
     serializer_class = FeriadoSerializer
     pagination_class = None
 
     def get_queryset(self):
-        return Feriado.objects.all().order_by('fecha')
+        qs = Feriado.objects.all().order_by('fecha')
+        return qs if es_administrador(self.request.user) else qs.filter(activo=True)
 
 
 @extend_schema(summary="Detalle, actualización y eliminación de feriado")
 class FeriadoDetailView(generics.RetrieveUpdateDestroyAPIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [LecturaAutenticadaOAdministrador]
     serializer_class = FeriadoSerializer
     queryset = Feriado.objects.all()
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        return qs if es_administrador(self.request.user) else qs.filter(activo=True)
 
 
 @extend_schema(summary="Listar y crear destinatarios de notificación")
 class DestinatarioNotificacionListView(generics.ListCreateAPIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [EsAdministradorMunicipal]
     serializer_class = DestinatarioNotificacionSerializer
     pagination_class = None
 
     def get_queryset(self):
-        return DestinatarioNotificacion.objects.filter(activo=True).order_by('nombre')
+        return DestinatarioNotificacion.objects.all().order_by('nombre')
 
 
 @extend_schema(summary="Detalle, actualización y eliminación de destinatario")
 class DestinatarioNotificacionDetailView(generics.RetrieveUpdateDestroyAPIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [EsAdministradorMunicipal]
     serializer_class = DestinatarioNotificacionSerializer
     queryset = DestinatarioNotificacion.objects.all()
 
 
 @extend_schema(summary="Listar y actualizar parámetros del sistema")
 class ParametroSistemaListView(generics.ListAPIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [EsAdministradorMunicipal]
     serializer_class = ParametroSistemaSerializer
     pagination_class = None
 
