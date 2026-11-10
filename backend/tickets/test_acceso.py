@@ -17,7 +17,7 @@ from .models import (
     Notificacion, EstadoTicket, TipoActuacion, TipoAdjunto,
     BorradorTicket, FotoBorrador,
 )
-from .servicios import registrar_actuacion_servicio, notificar_evento_servicio
+from .servicios import registrar_actuacion_servicio, notificar_evento_servicio, calcular_fecha_vencimiento
 
 
 @override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
@@ -338,6 +338,61 @@ class AccesoTicketsTests(APITestCase):
     def _accion(self, usuario, accion, **datos):
         self.client.force_authenticate(usuario)
         return self.client.post(f'/api/tickets/{self.t1.codigo}/{accion}/', datos)
+
+    def test_integracion_contrato_plazo_prioridad_cierre_y_renovacion(self):
+        hoy = timezone.localdate()
+        self.contrato.dias_respuesta_ticket = 90
+        self.contrato.save()
+        self.prioridad.dias_habiles = 2
+        self.prioridad.save()
+        datos_ticket = {
+            'empresa_id': self.empresa.pk, 'prioridad': 'Normal',
+            'fecha_observacion': hoy.isoformat(), 'descripcion': 'Validación integrada',
+        }
+        self.client.force_authenticate(self.creador)
+        respuesta = self.client.post('/api/tickets/', datos_ticket, format='json')
+        self.assertEqual(respuesta.status_code, 201)
+        ticket = Ticket.objects.get(pk=respuesta.data['id'])
+        self.assertEqual(ticket.plazo_dias_habiles, 2)
+        self.assertEqual(ticket.fecha_vencimiento, calcular_fecha_vencimiento(hoy, 2))
+        nuevo_termino = self.contrato.fecha_termino + timedelta(days=10)
+        self.assertEqual(self.client.patch(f'/api/contratos/{self.contrato.codigo}/', {
+            'fecha_termino': nuevo_termino.isoformat(),
+        }, format='json').status_code, 200)
+        self.prioridad.dias_habiles = 9
+        self.prioridad.save()
+        ticket.refresh_from_db()
+        self.assertEqual(ticket.plazo_dias_habiles, 2)
+        for usuario, accion, datos in (
+            (self.sup2, 'actuaciones', {'tipo': 'RESPUESTA', 'texto': 'Reparado'}),
+            (self.creador, 'conformidad', {}), (self.director, 'cerrar', {}),
+            (self.admin, 'reabrir', {}), (self.creador, 'conformidad', {}), (self.admin, 'cerrar', {}),
+        ):
+            self.client.force_authenticate(usuario)
+            self.assertIn(self.client.post(f'/api/tickets/{ticket.codigo}/{accion}/', datos).status_code, (200, 201))
+        futuro = nuevo_termino + timedelta(days=1)
+        with patch('django.utils.timezone.localdate', return_value=futuro):
+            self.client.force_authenticate(self.admin)
+            respuesta = self.client.post('/api/contratos/', {
+                'codigo': 'CT-RENOVADO', 'nombre': 'Renovación', 'empresa_rut': self.empresa.rut,
+                'supervisor_id': self.perfil1.pk, 'fecha_inicio': futuro.isoformat(),
+                'fecha_termino': (futuro + timedelta(days=60)).isoformat(),
+            }, format='json')
+            self.assertEqual(respuesta.status_code, 201)
+            self.client.force_authenticate(self.creador)
+            datos_ticket['fecha_observacion'] = futuro.isoformat()
+            respuesta = self.client.post('/api/tickets/', datos_ticket, format='json')
+            self.assertEqual(respuesta.status_code, 201)
+            self.assertEqual(respuesta.data['contrato'], 'CT-RENOVADO')
+            nuevo_codigo = respuesta.data['codigo']
+            self.client.force_authenticate(self.otro_creador)
+            self.assertEqual(self.client.get(f'/api/tickets/{nuevo_codigo}/').status_code, 404)
+            self.client.force_authenticate(self.sup2)
+            self.assertEqual(self.client.get(f'/api/tickets/{nuevo_codigo}/').status_code, 200)
+            self.assertEqual(self.client.get(f'/api/tickets/{ticket.codigo}/').status_code, 200)
+        ticket.refresh_from_db()
+        self.assertEqual(ticket.contrato_id, self.contrato.pk)
+        self.assertEqual(ticket.estado, EstadoTicket.CERRADO)
 
     def test_creador_director_y_admin_conforman_y_cierran_sin_permiso_generico(self):
         for usuario in (self.creador, self.director, self.admin):

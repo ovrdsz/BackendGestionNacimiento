@@ -182,6 +182,30 @@ determina los botones mostrados por el frontend. La validación y escritura de l
 actuaciones bloquean la fila del ticket dentro de la misma transacción. No hay
 nuevas migraciones en esta fase.
 
+### Contratos, plazos y validación integrada (fases 4–6)
+
+No se puede registrar otro contrato de una empresa mientras exista uno activo sin
+finalizar, incluso si el nuevo comienza en el futuro o se envía como inactivo.
+Los contratos activos tampoco pueden tener intervalos de fechas superpuestos.
+Un contrato que aún no comienza se muestra como `PENDIENTE`.
+
+En los contratos registrados solo se permiten extensiones de `fecha_termino`;
+los demás datos se conservan. Las reglas se comparten entre la API y los formularios
+de Django Admin. La API bloquea la empresa durante el registro o la prórroga para
+volver a validar antes de guardar. El frontend permite prorrogar desde Contratos.
+Se mantiene la fecha vigente, sin agregar historial de prórrogas ni reajustes por IPC.
+
+`dias_respuesta_ticket` es informativo. Cada ticket toma los días hábiles de su
+prioridad al crearse y conserva ese plazo y su contrato aunque después cambien la
+configuración, la fecha de término o el contrato vigente de la empresa.
+
+La migración `contratos.0004_alter_contrato_dias_respuesta_ticket` actualiza únicamente
+el nombre y la ayuda del campo referencial. Se aplica automáticamente al arrancar
+el backend. Para actualizar estas fases se deben reconstruir backend y frontend.
+La validación integrada cubre prórroga, prioridad, respuesta de otro supervisor,
+conformidad, cierre, reapertura, renovación y conservación del vínculo histórico.
+La revisión de las denominaciones Director/Inspector permanece pendiente aparte.
+
 ### Ejecución de pruebas
 
 ```bash

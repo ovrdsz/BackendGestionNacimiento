@@ -1,4 +1,7 @@
 from django.utils import timezone
+from copy import copy
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import transaction
 from rest_framework import serializers
 from .models import Empresa, Supervisor, Contrato, OrdenCompra, EstadoOrdenCompra
 
@@ -63,6 +66,7 @@ class OrdenCompraSerializer(serializers.ModelSerializer):
 
 
 class ContratoListSerializer(serializers.ModelSerializer):
+    activo = serializers.BooleanField(required=False, default=True)
     empresa_nombre = serializers.CharField(source='empresa.nombre', read_only=True)
     empresa_rut = serializers.SlugRelatedField(
         slug_field='rut',
@@ -108,6 +112,8 @@ class ContratoListSerializer(serializers.ModelSerializer):
         return obj.activo and obj.fecha_inicio <= hoy <= obj.fecha_termino
 
     def get_estado_vigencia(self, obj) -> str:
+        if obj.activo and obj.fecha_inicio > timezone.localdate():
+            return 'PENDIENTE'
         return "VIGENTE" if self.get_vigente(obj) else "TERMINADO"
 
 
@@ -127,43 +133,27 @@ class ContratoDetailSerializer(ContratoListSerializer):
         return super().to_internal_value(data)
 
     def validate(self, attrs):
-        empresa = attrs.get('empresa') or (self.instance.empresa if self.instance else None)
-        activo = attrs.get('activo', self.instance.activo if self.instance else True)
-        fecha_inicio = attrs.get('fecha_inicio', self.instance.fecha_inicio if self.instance else None)
-        fecha_termino = attrs.get('fecha_termino', self.instance.fecha_termino if self.instance else None)
-        supervisor = attrs.get('supervisor', self.instance.supervisor if self.instance else None)
-
-        if fecha_inicio and fecha_termino and fecha_termino < fecha_inicio:
-            raise serializers.ValidationError({
-                'fecha_termino': 'La fecha de término no puede ser anterior a la de inicio.'
-            })
-
-        if supervisor and empresa and supervisor.empresa_id != empresa.id:
-            raise serializers.ValidationError({
-                'supervisor_id': f'El supervisor {supervisor.usuario.nombre} no pertenece a la empresa seleccionada ({empresa.nombre}).'
-            })
-
-        hoy = timezone.localdate()
-        es_vigente_nuevo = activo and fecha_inicio and fecha_termino and (fecha_inicio <= hoy <= fecha_termino)
-
-        if es_vigente_nuevo and empresa:
-            qs_vigentes = Contrato.objects.filter(
-                empresa=empresa,
-                activo=True,
-                fecha_inicio__lte=hoy,
-                fecha_termino__gte=hoy,
-            )
-            if self.instance and self.instance.pk:
-                qs_vigentes = qs_vigentes.exclude(pk=self.instance.pk)
-
-            existente = qs_vigentes.first()
-            if existente:
-                raise serializers.ValidationError({
-                    'empresa': (
-                        f"La empresa {empresa.nombre} ya cuenta con un contrato vigente ({existente.codigo}). "
-                        f"Cada empresa solo puede tener un único contrato vigente al mismo tiempo."
-                    )
-                })
-
+        candidato = copy(self.instance) if self.instance else Contrato()
+        for campo, valor in attrs.items():
+            setattr(candidato, campo, valor)
+        try:
+            candidato.clean()
+        except DjangoValidationError as error:
+            errores = error.message_dict
+            if 'supervisor' in errores:
+                errores['supervisor_id'] = errores.pop('supervisor')
+            raise serializers.ValidationError(errores) from error
         return attrs
 
+    @transaction.atomic
+    def create(self, validated_data):
+        Empresa.objects.select_for_update().get(pk=validated_data['empresa'].pk)
+        self.validate(validated_data)
+        return super().create(validated_data)
+
+    @transaction.atomic
+    def update(self, instance, validated_data):
+        Empresa.objects.select_for_update().get(pk=instance.empresa_id)
+        self.instance = Contrato.objects.select_for_update().get(pk=instance.pk)
+        self.validate(validated_data)
+        return super().update(self.instance, validated_data)

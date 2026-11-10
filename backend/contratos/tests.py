@@ -11,6 +11,46 @@ from .models import Contrato, Empresa, Supervisor
 
 
 class ContratoAPITestCase(APITestCase):
+    def test_impide_carga_anticipada_aunque_se_envie_inactivo(self):
+        hoy = timezone.localdate()
+        Contrato.objects.create(
+            codigo='CT-ACTUAL', nombre='Actual', empresa=self.empresa,
+            fecha_inicio=hoy, fecha_termino=hoy + timedelta(days=20),
+        )
+        for activo in (True, False):
+            respuesta = self.client.post('/api/contratos/', {
+                'codigo': 'CT-FUTURO', 'nombre': 'Futuro', 'empresa_rut': self.empresa.rut,
+                'fecha_inicio': (hoy + timedelta(days=21)).isoformat(),
+                'fecha_termino': (hoy + timedelta(days=60)).isoformat(), 'activo': activo,
+            }, format='json')
+            self.assertEqual(respuesta.status_code, 400)
+            self.assertIn('empresa', respuesta.data)
+
+    def test_prorroga_no_acorta_ni_solapa_y_conserva_datos(self):
+        hoy = timezone.localdate()
+        anterior = Contrato.objects.create(
+            codigo='CT-ANTERIOR', nombre='Anterior', empresa=self.empresa,
+            fecha_inicio=hoy - timedelta(days=30), fecha_termino=hoy - timedelta(days=1),
+        )
+        actual = Contrato.objects.create(
+            codigo='CT-ACTUAL', nombre='Actual', empresa=self.empresa,
+            fecha_inicio=hoy, fecha_termino=hoy + timedelta(days=20),
+        )
+        respuesta = self.client.patch(f'/api/contratos/{anterior.codigo}/', {
+            'fecha_termino': hoy.isoformat(),
+        }, format='json')
+        self.assertEqual(respuesta.status_code, 400)
+        ruta = f'/api/contratos/{actual.codigo}/'
+        for datos in ({'fecha_termino': (hoy + timedelta(days=10)).isoformat()}, {'nombre': 'Cambiado'}, {'activo': False}):
+            self.assertEqual(self.client.patch(ruta, datos, format='json').status_code, 400)
+        self.assertEqual(self.client.patch(ruta, {
+            'fecha_termino': (hoy + timedelta(days=40)).isoformat(),
+        }, format='json').status_code, 200)
+        actual.refresh_from_db()
+        self.assertEqual(actual.fecha_termino, hoy + timedelta(days=40))
+        self.assertEqual(actual.dias_respuesta_ticket, 5)
+        self.assertEqual(actual.nombre, 'Actual')
+
     def setUp(self):
         self.usuario = Usuario.objects.create_user(
             email="admin@test.cl",
