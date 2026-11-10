@@ -25,6 +25,7 @@ from .models import (
 from .acceso import (
     validar_area_creacion, validar_participacion, validar_generacion_enlace,
     puede_recibir_notificacion,
+    puede_gestionar_ticket, puede_reabrir_ticket,
 )
 
 
@@ -139,30 +140,37 @@ def validar_transicion_estado(
 
     # 1. Regla de oro: Supervisor de contratista NUNCA puede dar conformidad ni cerrar
     if es_empresa:
-        if nuevo_estado in [EstadoTicket.SUBSANADO_CONFORME, EstadoTicket.CERRADO]:
+        if tipo_actuacion in (TipoActuacion.CONFORMIDAD, TipoActuacion.CIERRE):
             raise PermissionDenied("Los supervisores de empresa no pueden cerrar ni visar conformidad de tickets.")
         if nuevo_estado not in [EstadoTicket.RESPONDIDO, estado_actual]:
             raise PermissionDenied(f"Un supervisor de empresa solo puede transicionar al estado {EstadoTicket.RESPONDIDO}.")
 
     # 2. Conformidad
-    if nuevo_estado == EstadoTicket.SUBSANADO_CONFORME:
-        if not usuario.puede_dar_conformidad and not usuario.is_staff and usuario.rol != RolUsuario.ADMINISTRADOR:
+    if tipo_actuacion == TipoActuacion.CONFORMIDAD:
+        if not puede_gestionar_ticket(usuario, ticket):
             raise PermissionDenied("El usuario no tiene la facultad requerida para otorgar conformidad técnica.")
         if estado_actual not in [EstadoTicket.RESPONDIDO, EstadoTicket.ABIERTO, EstadoTicket.REQUIERE_NUEVA_SUBSANACION]:
             raise ValidationError(f"No se puede otorgar conformidad a un ticket en estado {estado_actual}.")
 
     # 3. Cierre
-    if nuevo_estado == EstadoTicket.CERRADO:
-        if not usuario.puede_dar_conformidad and not usuario.is_staff and usuario.rol != RolUsuario.ADMINISTRADOR:
+    if tipo_actuacion == TipoActuacion.CIERRE:
+        if not puede_gestionar_ticket(usuario, ticket):
             raise PermissionDenied("El usuario no tiene la facultad para cerrar tickets.")
-        # Se exige que esté previamente en conformidad o que se vise en el mismo flujo
-        if estado_actual != EstadoTicket.SUBSANADO_CONFORME and not ticket.fecha_subsanado:
+        if estado_actual != EstadoTicket.SUBSANADO_CONFORME or not ticket.fecha_subsanado:
             raise ValidationError("El ticket debe contar con conformidad técnica antes de ser cerrado.")
 
     # 4. Reapertura
-    if estado_actual == EstadoTicket.CERRADO and nuevo_estado in [EstadoTicket.ABIERTO, EstadoTicket.REQUIERE_NUEVA_SUBSANACION]:
-        if not usuario.puede_reabrir and not usuario.is_staff and usuario.rol != RolUsuario.ADMINISTRADOR:
+    if tipo_actuacion == TipoActuacion.REAPERTURA:
+        if not puede_reabrir_ticket(usuario, ticket):
             raise PermissionDenied("El usuario no tiene la facultad habilitada para reabrir tickets cerrados.")
+        if estado_actual != EstadoTicket.CERRADO:
+            raise ValidationError('Solo se puede reabrir un ticket cerrado.')
+
+    if tipo_actuacion == TipoActuacion.RESPUESTA_EMPRESA:
+        if not es_empresa:
+            raise PermissionDenied('La respuesta de empresa corresponde a sus supervisores.')
+        if estado_actual in (EstadoTicket.SUBSANADO_CONFORME, EstadoTicket.CERRADO):
+            raise ValidationError('El ticket debe reabrirse antes de recibir otra respuesta de empresa.')
 
     # 5. Solicitud de nueva subsanación directa (desde respuesta o vencido)
     if tipo_actuacion == TipoActuacion.SOLICITUD_SUBSANACION:
@@ -289,6 +297,8 @@ def registrar_actuacion_servicio(
     Registra una actuación en la bitácora del ticket (comentario, respuesta, conformidad, cierre, etc.)
     y efectúa la transición de estado correspondiente.
     """
+    # La validación y la escritura usan el estado vigente bajo el mismo bloqueo.
+    ticket = Ticket.objects.select_for_update().get(pk=ticket.pk)
     validar_participacion(usuario, ticket)
     # Normalizar tipos provenientes del frontend
     tipo_normalizado = tipo.strip().lower()
@@ -319,6 +329,14 @@ def registrar_actuacion_servicio(
         TipoActuacion.RESPUESTA_EMPRESA, TipoActuacion.COMENTARIO,
     ):
         raise PermissionDenied('Los supervisores solo pueden comentar o responder tickets de su empresa.')
+    if tipo_db not in (
+        TipoActuacion.COMENTARIO, TipoActuacion.OBSERVACION, TipoActuacion.RESPUESTA_EMPRESA,
+        TipoActuacion.SOLICITUD_SUBSANACION, TipoActuacion.CONFORMIDAD,
+        TipoActuacion.CIERRE, TipoActuacion.REAPERTURA,
+    ):
+        raise ValidationError('El tipo de actuación no es válido para registro manual.')
+    if ticket.es_borrador and tipo_db not in (TipoActuacion.COMENTARIO, TipoActuacion.OBSERVACION):
+        raise ValidationError('El borrador debe publicarse antes de cambiar su estado.')
 
     estado_anterior = ticket.estado
     estado_nuevo = estado_anterior
@@ -339,23 +357,29 @@ def registrar_actuacion_servicio(
         ultimo_ciclo += 1
     elif tipo_db == TipoActuacion.CONFORMIDAD:
         estado_nuevo = EstadoTicket.SUBSANADO_CONFORME
-        ticket.fecha_subsanado = timezone.now()
-        ticket.subsanado_por = usuario
     elif tipo_db == TipoActuacion.CIERRE:
         estado_nuevo = EstadoTicket.CERRADO
-        ticket.fecha_cierre = timezone.now()
-        ticket.cerrado_por = usuario
-        ticket.comentario_cierre = texto
     elif tipo_db == TipoActuacion.REAPERTURA:
         estado_nuevo = EstadoTicket.REQUIERE_NUEVA_SUBSANACION
         ultimo_ciclo += 1
+
+    # Se valida también si la solicitud intenta repetir el estado actual.
+    validar_transicion_estado(ticket, estado_nuevo, usuario, tipo_db)
+    if tipo_db == TipoActuacion.CONFORMIDAD:
+        ticket.fecha_subsanado = timezone.now()
+        ticket.subsanado_por = usuario
+    elif tipo_db == TipoActuacion.CIERRE:
+        ticket.fecha_cierre = timezone.now()
+        ticket.cerrado_por = usuario
+        ticket.comentario_cierre = texto
+    elif tipo_db in (TipoActuacion.REAPERTURA, TipoActuacion.SOLICITUD_SUBSANACION):
+        ticket.fecha_subsanado = None
+        ticket.subsanado_por = None
         ticket.fecha_cierre = None
         ticket.cerrado_por = None
         ticket.comentario_cierre = None
 
-    # Validar permisos y consistencia
     if estado_nuevo != estado_anterior:
-        validar_transicion_estado(ticket, estado_nuevo, usuario, tipo_db)
         ticket.estado = estado_nuevo
         ticket.save()
 

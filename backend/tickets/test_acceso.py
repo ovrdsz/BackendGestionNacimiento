@@ -334,3 +334,71 @@ class AccesoTicketsTests(APITestCase):
         request = RequestFactory().get('/admin/tickets/ticket/')
         request.user = self.sin_area
         self.assertFalse(admin.site._registry[Ticket].has_view_permission(request))
+
+    def _accion(self, usuario, accion, **datos):
+        self.client.force_authenticate(usuario)
+        return self.client.post(f'/api/tickets/{self.t1.codigo}/{accion}/', datos)
+
+    def test_creador_director_y_admin_conforman_y_cierran_sin_permiso_generico(self):
+        for usuario in (self.creador, self.director, self.admin):
+            with self.subTest(usuario=usuario.nombre):
+                usuario.puede_dar_conformidad = False
+                usuario.is_staff = False
+                usuario.save()
+                self.t1.estado = EstadoTicket.RESPONDIDO
+                self.t1.fecha_subsanado = None
+                self.t1.save()
+                self.client.force_authenticate(usuario)
+                detalle = self.client.get(f'/api/tickets/{self.t1.codigo}/').data
+                self.assertIn('CONFORMIDAD', detalle['acciones_permitidas'])
+                self.assertEqual(self._accion(usuario, 'conformidad').status_code, 200)
+                self.assertEqual(self._accion(usuario, 'cerrar').status_code, 200)
+
+    def test_permiso_generico_y_staff_no_habilitan_a_otros_usuarios(self):
+        for usuario in (self.colega, self.sup2):
+            with self.subTest(usuario=usuario.nombre):
+                usuario.puede_dar_conformidad = True
+                usuario.is_staff = True
+                usuario.save()
+                self.assertEqual(self._accion(usuario, 'conformidad').status_code, 403)
+                self.assertEqual(self._accion(usuario, 'cerrar').status_code, 403)
+
+    def test_reapertura_exige_nueva_conformidad_y_conserva_historial(self):
+        self.assertEqual(self._accion(self.admin, 'cerrar').status_code, 400)
+        self.assertEqual(self._accion(self.creador, 'conformidad').status_code, 200)
+        self.assertEqual(self._accion(self.creador, 'conformidad').status_code, 400)
+        self.assertEqual(self._accion(self.director, 'cerrar').status_code, 200)
+        self.assertEqual(self._accion(self.admin, 'cerrar').status_code, 400)
+        self.assertEqual(self._accion(self.admin, 'reabrir').status_code, 200)
+        self.t1.refresh_from_db()
+        for campo in ('fecha_subsanado', 'subsanado_por_id', 'fecha_cierre', 'cerrado_por_id'):
+            self.assertIsNone(getattr(self.t1, campo))
+        self.assertEqual(self._accion(self.admin, 'cerrar').status_code, 400)
+        self.assertEqual(self._accion(self.admin, 'reabrir').status_code, 400)
+        self.assertEqual(self._accion(self.director, 'conformidad').status_code, 200)
+        self.assertEqual(self._accion(self.creador, 'cerrar').status_code, 200)
+        self.assertEqual(list(self.t1.actuaciones.filter(
+            tipo=TipoActuacion.CONFORMIDAD,
+        ).order_by('pk').values_list('ciclo', flat=True)), [1, 2])
+
+    def test_reapertura_respeta_facultad_especifica_y_permisos_de_interfaz(self):
+        self.assertEqual(self._accion(self.admin, 'conformidad').status_code, 200)
+        self.assertEqual(self._accion(self.admin, 'cerrar').status_code, 200)
+        self.assertEqual(self._accion(self.creador, 'reabrir').status_code, 403)
+        detalle = self.client.get(f'/api/tickets/{self.t1.codigo}/').data
+        self.assertEqual(detalle['acciones_permitidas'], [])
+        self.director.puede_reabrir = True
+        self.director.save()
+        self.assertEqual(self._accion(self.director, 'reabrir').status_code, 200)
+
+    def test_respuesta_empresa_no_revierte_conformidad_o_cierre(self):
+        self.assertEqual(self._accion(self.admin, 'conformidad').status_code, 200)
+        for estado in (EstadoTicket.SUBSANADO_CONFORME, EstadoTicket.CERRADO):
+            with self.subTest(estado=estado):
+                if estado == EstadoTicket.CERRADO:
+                    self.assertEqual(self._accion(self.admin, 'cerrar').status_code, 200)
+                respuesta = self._accion(self.sup2, 'actuaciones', tipo='RESPUESTA', texto='Otra respuesta')
+                self.assertEqual(respuesta.status_code, 400)
+                self.t1.refresh_from_db()
+                self.assertEqual(self.t1.estado, estado)
+                self.assertEqual(self._accion(self.admin, 'actuaciones', tipo='COMENTARIO', texto='Nota').status_code, 201)

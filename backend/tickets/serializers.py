@@ -18,7 +18,7 @@ from .models import (
     TicketEnlaceConsulta,
 )
 from .servicios import calcular_dias_restantes
-from .acceso import puede_participar
+from .acceso import puede_participar, acciones_permitidas
 from .archivos import url_archivo_ticket
 
 
@@ -232,6 +232,7 @@ class TicketListSerializer(serializers.ModelSerializer):
 
 class TicketDetailSerializer(TicketListSerializer):
   puede_participar = serializers.SerializerMethodField()
+  acciones_permitidas = serializers.SerializerMethodField()
   contrato_detalle = serializers.SerializerMethodField()
   fotos = serializers.SerializerMethodField()
   adjuntos = serializers.SerializerMethodField()
@@ -240,6 +241,7 @@ class TicketDetailSerializer(TicketListSerializer):
   class Meta(TicketListSerializer.Meta):
     fields = TicketListSerializer.Meta.fields + [
         'puede_participar',
+        'acciones_permitidas',
         'contrato_detalle',
         'fotos',
         'adjuntos',
@@ -249,6 +251,12 @@ class TicketDetailSerializer(TicketListSerializer):
   def get_puede_participar(self, obj) -> bool:
     request = self.context.get('request')
     return bool(request and request.user.is_authenticated and puede_participar(request.user, obj))
+
+  def get_acciones_permitidas(self, obj) -> list[str]:
+    request = self.context.get('request')
+    if not request or not request.user.is_authenticated or self.context.get('consulta_publica'):
+      return []
+    return acciones_permitidas(request.user, obj)
 
   def get_contrato_detalle(self, obj):
     if not obj.contrato:

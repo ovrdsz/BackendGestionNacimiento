@@ -4,7 +4,7 @@ from rest_framework.exceptions import PermissionDenied
 
 from usuarios.models import RolUsuario
 from usuarios.acceso import es_administrador, empresa_supervisor_id
-from .models import Ticket
+from .models import Ticket, EstadoTicket, TipoActuacion
 
 
 def tickets_visibles(usuario, queryset=None):
@@ -54,6 +54,33 @@ def puede_participar(usuario, ticket):
 def validar_participacion(usuario, ticket):
     if not puede_participar(usuario, ticket):
         raise PermissionDenied('No tienes permiso para participar en este ticket.')
+
+
+def puede_gestionar_ticket(usuario, ticket):
+    return usuario.rol != RolUsuario.SUPERVISOR_EMPRESA and puede_participar(usuario, ticket)
+
+
+def puede_reabrir_ticket(usuario, ticket):
+    return puede_gestionar_ticket(usuario, ticket) and (
+        es_administrador(usuario) or usuario.puede_reabrir
+    )
+
+
+def acciones_permitidas(usuario, ticket):
+    if ticket.es_borrador or not puede_gestionar_ticket(usuario, ticket):
+        return []
+    acciones = []
+    if ticket.estado in (EstadoTicket.RESPONDIDO, EstadoTicket.VENCIDO):
+        acciones.append(TipoActuacion.SOLICITUD_SUBSANACION.upper())
+    if ticket.estado in (
+        EstadoTicket.ABIERTO, EstadoTicket.RESPONDIDO, EstadoTicket.REQUIERE_NUEVA_SUBSANACION,
+    ):
+        acciones.append(TipoActuacion.CONFORMIDAD.upper())
+    if ticket.estado == EstadoTicket.SUBSANADO_CONFORME and ticket.fecha_subsanado:
+        acciones.append(TipoActuacion.CIERRE.upper())
+    if ticket.estado == EstadoTicket.CERRADO and puede_reabrir_ticket(usuario, ticket):
+        acciones.append(TipoActuacion.REAPERTURA.upper())
+    return acciones
 
 
 def validar_area_creacion(usuario, area):

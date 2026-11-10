@@ -195,14 +195,6 @@ class ServiciosTicketsTestCase(ArchivosTemporalesMixin, TestCase):
             texto="Reparación efectuada",
         )
 
-        with self.assertRaises(PermissionDenied):
-            registrar_actuacion_servicio(
-                ticket=ticket,
-                usuario=self.inspector,
-                tipo="conformidad",
-                texto="Revisado",
-            )
-
         registrar_actuacion_servicio(
             ticket=ticket,
             usuario=self.admin,

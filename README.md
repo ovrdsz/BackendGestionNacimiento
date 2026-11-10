@@ -134,7 +134,7 @@ dashboard, reportes JSON/PDF, enlaces de consulta, archivos y notificaciones.
 | Administrador | Todas las áreas | Intervención administrativa |
 
 La participación no reemplaza las validaciones específicas de conformidad, cierre
-y reapertura, que se ajustan en la fase 3. Un usuario municipal sin área activa o
+y reapertura de la fase 3. Un usuario municipal sin área activa o
 un supervisor sin perfil activo recibe listados vacíos y no puede abrir tickets
 fuera de su alcance. La autoría, una participación antigua, `is_staff` o los filtros
 de búsqueda no amplían ese alcance. Un ticket ajeno devuelve 404; una intervención
@@ -161,6 +161,26 @@ en esa consulta llevan firmas con vigencia de 15 minutos. El frontend transmite
 los archivos privados usando la sesión y no los almacena en caché compartida.
 En el despliegue, `/media/` debe llegar a esta vista, sin un servidor de archivos
 estáticos paralelo que permita omitir la autorización.
+
+### Conformidad, cierre y reapertura (fase 3)
+
+El creador, el director del área y el administrador pueden dar conformidad y cerrar
+un ticket visible. El indicador general `puede_dar_conformidad` se conserva por
+compatibilidad, pero no concede ni retira esas facultades; tampoco las concede
+`is_staff`. Los supervisores de empresa no pueden ejecutar esas acciones.
+
+El cierre exige el estado actual `SUBSANADO_CONFORME` y su fecha de conformidad.
+La reapertura solo procede desde `CERRADO`, para el administrador o para el creador
+o director con `puede_reabrir`. Abre un nuevo ciclo y limpia los datos vigentes de
+conformidad y cierre; las actuaciones anteriores permanecen en la bitácora.
+Una respuesta de empresa no puede revertir una conformidad ni reabrir un cierre.
+Se rechazan las repeticiones de conformidad, cierre y reapertura fuera de su estado
+de origen, y las validaciones se ejecutan antes de modificar los datos del ticket.
+
+El detalle devuelve `acciones_permitidas`, una lista de códigos de actuación que
+determina los botones mostrados por el frontend. La validación y escritura de las
+actuaciones bloquean la fila del ticket dentro de la misma transacción. No hay
+nuevas migraciones en esta fase.
 
 ### Ejecución de pruebas
 
