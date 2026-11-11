@@ -1,3 +1,4 @@
+from django.db import transaction
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -17,6 +18,7 @@ from .serializers import (
     ContratoDetailSerializer,
     OrdenCompraSerializer,
 )
+from .notificaciones import notificar_actualizacion_contrato
 
 
 class SupervisorSoloLectura(BasePermission):
@@ -125,6 +127,13 @@ class ContratoDetailView(generics.RetrieveUpdateAPIView):
         if str(identificador).isdigit():
             return get_object_or_404(qs, pk=int(identificador))
         return get_object_or_404(qs, codigo__iexact=identificador)
+
+    @transaction.atomic
+    def perform_update(self, serializer):
+        fecha_anterior = serializer.instance.fecha_termino
+        contrato = serializer.save()
+        if contrato.fecha_termino != fecha_anterior:
+            notificar_actualizacion_contrato(contrato, fecha_anterior)
 
 
 @extend_schema(summary="Listar y crear órdenes de compra para un contrato")

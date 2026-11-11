@@ -22,7 +22,36 @@ from .serializers import (
     AdminUsuarioSerializer,
     ConfiguracionSistemaSerializer,
 )
-from .servicios import modificacion_fecha_habilitada
+from .servicios import (
+    dias_anticipacion_contrato,
+    frecuencia_avisos_contrato_dias,
+    guardar_parametro,
+    modificacion_fecha_habilitada,
+    repetir_avisos_contrato,
+)
+
+CLAVES_CONFIGURACION = {
+    'permitir_modificar_fecha': 'permitir_modificar_fecha',
+    'dias_anticipacion_contrato': 'DIAS_ANTICIPACION_CONTRATO',
+    'repetir_avisos_contrato': 'REPETIR_AVISOS_CONTRATO',
+    'frecuencia_avisos_contrato_dias': 'FRECUENCIA_AVISOS_CONTRATO_DIAS',
+}
+
+DESCRIPCIONES_CONFIGURACION = {
+    'permitir_modificar_fecha': 'Permite modificar la fecha de observación',
+    'dias_anticipacion_contrato': 'Días de anticipación para avisar el vencimiento de contratos',
+    'repetir_avisos_contrato': 'Repite los avisos de vencimiento de contratos',
+    'frecuencia_avisos_contrato_dias': 'Días entre avisos repetidos de vencimiento de contratos',
+}
+
+
+def estado_configuracion():
+    return {
+        'permitir_modificar_fecha': modificacion_fecha_habilitada(),
+        'dias_anticipacion_contrato': dias_anticipacion_contrato(),
+        'repetir_avisos_contrato': repetir_avisos_contrato(),
+        'frecuencia_avisos_contrato_dias': frecuencia_avisos_contrato_dias(),
+    }
 
 
 @extend_schema(summary="Configuración general del sistema")
@@ -30,19 +59,14 @@ class ConfiguracionSistemaView(APIView):
     permission_classes = [EsAdministradorMunicipal]
 
     def get(self, request):
-        return Response({'permitir_modificar_fecha': modificacion_fecha_habilitada()})
+        return Response(estado_configuracion())
 
     def patch(self, request):
         serializer = ConfiguracionSistemaSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        permitir = serializer.validated_data['permitir_modificar_fecha']
-        param, _ = ParametroSistema.objects.get_or_create(
-            clave='permitir_modificar_fecha',
-            defaults={'descripcion': 'Permite modificar la fecha de observación'}
-        )
-        param.valor = str(permitir)
-        param.save()
-        return Response({'permitir_modificar_fecha': permitir})
+        for clave, valor in serializer.validated_data.items():
+            guardar_parametro(CLAVES_CONFIGURACION[clave], valor, DESCRIPCIONES_CONFIGURACION[clave])
+        return Response(estado_configuracion())
 
 
 @extend_schema(summary="Listar y crear áreas municipales")

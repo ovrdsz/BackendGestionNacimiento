@@ -9,7 +9,15 @@ from .models import Area, Prioridad, ParametroSistema, DestinatarioNotificacion
 
 
 class ConfiguracionSistemaSerializer(serializers.Serializer):
-    permitir_modificar_fecha = serializers.BooleanField()
+    permitir_modificar_fecha = serializers.BooleanField(required=False)
+    dias_anticipacion_contrato = serializers.IntegerField(min_value=1, max_value=365, required=False)
+    repetir_avisos_contrato = serializers.BooleanField(required=False)
+    frecuencia_avisos_contrato_dias = serializers.IntegerField(min_value=1, max_value=365, required=False)
+
+    def validate(self, attrs):
+        if not attrs:
+            raise serializers.ValidationError('Envía al menos un parámetro de configuración.')
+        return attrs
 
 
 class AreaSerializer(serializers.ModelSerializer):

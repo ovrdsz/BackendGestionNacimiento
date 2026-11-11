@@ -339,10 +339,11 @@ class NotificacionSerializer(serializers.ModelSerializer):
   tipo = serializers.SerializerMethodField()
   fecha_creacion = serializers.DateTimeField(source='created_at')
   ticket = serializers.SerializerMethodField()
+  contrato = serializers.SerializerMethodField()
 
   class Meta:
     model = Notificacion
-    fields = ['id', 'tipo', 'texto', 'leida', 'fecha_creacion', 'ticket']
+    fields = ['id', 'tipo', 'texto', 'leida', 'fecha_creacion', 'ticket', 'contrato']
 
   def get_tipo(self, obj) -> str:
     mapping = {
@@ -356,14 +357,28 @@ class NotificacionSerializer(serializers.ModelSerializer):
         TipoActuacion.REAPERTURA: 'REAPERTURA',
         TipoActuacion.VENCIMIENTO: 'VENCIMIENTO',
         TipoActuacion.RECORDATORIO: 'VENCIMIENTO',
+        TipoActuacion.ACTUALIZACION_CONTRATO: 'ACTUALIZACION_CONTRATO',
+        TipoActuacion.POR_VENCER_CONTRATO: 'POR_VENCER_CONTRATO',
+        TipoActuacion.VENCIMIENTO_CONTRATO: 'VENCIMIENTO_CONTRATO',
     }
     return mapping.get(obj.tipo, 'COMENTARIO')
 
   @extend_schema_field(OpenApiTypes.OBJECT)
   def get_ticket(self, obj):
+    if not obj.ticket_id:
+      return None
     return {
         'codigo': obj.ticket.codigo,
         'estado': obj.ticket.estado,
+    }
+
+  @extend_schema_field(OpenApiTypes.OBJECT)
+  def get_contrato(self, obj):
+    if not obj.contrato_id:
+      return None
+    return {
+        'codigo': obj.contrato.codigo,
+        'nombre': obj.contrato.nombre,
     }
 
 

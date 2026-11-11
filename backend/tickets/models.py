@@ -38,6 +38,9 @@ class TipoActuacion(models.TextChoices):
     CONFORMIDAD = 'conformidad', 'Declaración de Conformidad'
     CIERRE = 'cierre', 'Cierre del Ticket'
     REAPERTURA = 'reapertura', 'Reapertura de Ticket'
+    ACTUALIZACION_CONTRATO = 'actualizacion_contrato', 'Actualización de Contrato'
+    POR_VENCER_CONTRATO = 'por_vencer_contrato', 'Contrato por Vencer'
+    VENCIMIENTO_CONTRATO = 'vencimiento_contrato', 'Contrato Vencido'
 
 
 class TipoAdjunto(models.TextChoices):
@@ -416,8 +419,18 @@ class Notificacion(models.Model):
     ticket = models.ForeignKey(
         Ticket,
         on_delete=models.CASCADE,
+        null=True,
+        blank=True,
         related_name='notificaciones',
         verbose_name='Ticket vinculado',
+    )
+    contrato = models.ForeignKey(
+        'contratos.Contrato',
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name='notificaciones',
+        verbose_name='Contrato vinculado',
     )
     tipo = models.CharField(
         max_length=40,
@@ -426,6 +439,14 @@ class Notificacion(models.Model):
         verbose_name='Tipo de notificación',
     )
     texto = models.TextField(verbose_name='Mensaje')
+    clave_evento = models.CharField(
+        max_length=100,
+        blank=True,
+        default='',
+        db_index=True,
+        verbose_name='Clave del evento',
+        help_text='Evita repetir una notificación del mismo evento para el mismo destinatario.',
+    )
     leida = models.BooleanField(default=False, db_index=True, verbose_name='Leída')
     created_at = models.DateTimeField(auto_now_add=True, db_index=True, verbose_name='Fecha de emisión')
 
@@ -434,9 +455,24 @@ class Notificacion(models.Model):
         verbose_name = 'Notificación'
         verbose_name_plural = 'Notificaciones'
         ordering = ['-created_at']
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(ticket__isnull=False, contrato__isnull=True)
+                    | models.Q(ticket__isnull=True, contrato__isnull=False)
+                ),
+                name='notificacion_con_un_solo_destino',
+            ),
+            models.UniqueConstraint(
+                fields=['usuario', 'contrato', 'clave_evento'],
+                condition=~models.Q(clave_evento=''),
+                name='notificacion_contrato_evento_unico',
+            ),
+        ]
 
     def __str__(self):
-        return f"Notificación para {self.usuario.email} ({self.ticket.codigo})"
+        destino = self.ticket.codigo if self.ticket_id else self.contrato.codigo
+        return f"Notificación para {self.usuario.email} ({destino})"
 
 
 

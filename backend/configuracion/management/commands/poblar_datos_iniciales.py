@@ -66,6 +66,18 @@ class Command(BaseCommand):
             clave="HORA_CORTE_DIAS_HABILES",
             defaults={"valor": "17:30", "descripcion": "Hora oficial de corte para cómputo de días hábiles"},
         )
+        ParametroSistema.objects.update_or_create(
+            clave="DIAS_ANTICIPACION_CONTRATO",
+            defaults={"valor": "30", "descripcion": "Días de anticipación para avisar el vencimiento de contratos"},
+        )
+        ParametroSistema.objects.update_or_create(
+            clave="REPETIR_AVISOS_CONTRATO",
+            defaults={"valor": "False", "descripcion": "Repite los avisos de vencimiento de contratos"},
+        )
+        ParametroSistema.objects.update_or_create(
+            clave="FRECUENCIA_AVISOS_CONTRATO_DIAS",
+            defaults={"valor": "5", "descripcion": "Días entre avisos repetidos de vencimiento de contratos"},
+        )
 
         # 5. Usuarios del sistema
         admin_user, _ = Usuario.objects.get_or_create(

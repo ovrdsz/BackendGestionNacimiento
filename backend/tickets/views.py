@@ -11,6 +11,7 @@ from rest_framework.views import APIView
 from drf_spectacular.utils import extend_schema, OpenApiParameter, OpenApiTypes
 
 from configuracion.models import Area, Prioridad
+from contratos.acceso import contratos_visibles
 from contratos.models import Empresa, Contrato
 from usuarios.models import RolUsuario, Usuario
 from .models import (
@@ -520,8 +521,11 @@ class NotificacionesListView(APIView):
     def get(self, request):
         user = request.user
         qs = Notificacion.objects.filter(
-            usuario=user, ticket__in=tickets_visibles(user),
-        ).select_related('ticket').order_by('-created_at')
+            usuario=user,
+        ).filter(
+            Q(ticket__in=tickets_visibles(user))
+            | Q(contrato__in=contratos_visibles(user))
+        ).select_related('ticket', 'contrato').order_by('-created_at')
 
         no_leidas = qs.filter(leida=False).count()
         try:
@@ -557,7 +561,10 @@ class MarcarNotificacionesLeidasView(APIView):
         user = request.user
         ids = request.data.get('ids')
 
-        qs = Notificacion.objects.filter(usuario=user, leida=False, ticket__in=tickets_visibles(user))
+        qs = Notificacion.objects.filter(usuario=user, leida=False).filter(
+            Q(ticket__in=tickets_visibles(user))
+            | Q(contrato__in=contratos_visibles(user))
+        )
         if ids and isinstance(ids, list):
             qs = qs.filter(id__in=ids)
 

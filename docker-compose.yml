@@ -25,6 +25,8 @@ services:
       ofelia.job-exec.revisar_vencimientos.command: "python manage.py revisar_vencimientos"
       ofelia.job-exec.emitir_recordatorios.schedule: "0 30 8 * * 1-5"
       ofelia.job-exec.emitir_recordatorios.command: "python manage.py emitir_recordatorios"
+      ofelia.job-exec.avisar_vencimientos_contratos.schedule: "0 40 8 * * *"
+      ofelia.job-exec.avisar_vencimientos_contratos.command: "python manage.py avisar_vencimientos_contratos"
 
   cron:
     image: mcuadros/ofelia:latest
