@@ -13,11 +13,10 @@ from tickets.acceso import tickets_visibles
 from contratos.models import Empresa
 from contratos.serializers import EmpresaSerializer
 
-from .models import Area, Prioridad, Feriado, ParametroSistema, DestinatarioNotificacion
+from .models import Area, Prioridad, ParametroSistema, DestinatarioNotificacion
 from .serializers import (
     AreaSerializer,
     PrioridadSerializer,
-    FeriadoSerializer,
     DestinatarioNotificacionSerializer,
     ParametroSistemaSerializer,
     AdminUsuarioSerializer,
@@ -117,28 +116,6 @@ class PrioridadDetailView(generics.RetrieveUpdateDestroyAPIView):
         return qs if es_administrador(self.request.user) else qs.filter(activo=True)
 
 
-@extend_schema(summary="Listar y crear feriados legales")
-class FeriadoListView(generics.ListCreateAPIView):
-    permission_classes = [LecturaAutenticadaOAdministrador]
-    serializer_class = FeriadoSerializer
-    pagination_class = None
-
-    def get_queryset(self):
-        qs = Feriado.objects.all().order_by('fecha')
-        return qs if es_administrador(self.request.user) else qs.filter(activo=True)
-
-
-@extend_schema(summary="Detalle, actualización y eliminación de feriado")
-class FeriadoDetailView(generics.RetrieveUpdateDestroyAPIView):
-    permission_classes = [LecturaAutenticadaOAdministrador]
-    serializer_class = FeriadoSerializer
-    queryset = Feriado.objects.all()
-
-    def get_queryset(self):
-        qs = super().get_queryset()
-        return qs if es_administrador(self.request.user) else qs.filter(activo=True)
-
-
 @extend_schema(summary="Listar y crear destinatarios de notificación")
 class DestinatarioNotificacionListView(generics.ListCreateAPIView):
     permission_classes = [EsAdministradorMunicipal]
@@ -207,6 +184,8 @@ class AdminUsuarioDetailView(generics.RetrieveUpdateDestroyAPIView):
     queryset = Usuario.objects.select_related('area', 'perfil_supervisor__empresa')
 
     def perform_destroy(self, instance):
+        if instance.pk == self.request.user.pk:
+            raise ValidationError({'detail': 'No puedes eliminar tu propia cuenta.'})
         try:
             instance.delete()
         except ProtectedError:

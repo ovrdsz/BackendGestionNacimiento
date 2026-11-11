@@ -1,12 +1,15 @@
+import os
+import tempfile
 from io import StringIO
 
 from django.core.management import call_command
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from rest_framework import status
 from rest_framework.test import APITestCase
 
-from contratos.models import Empresa, Supervisor
-from configuracion.models import Area
+from configuracion.models import Area, DestinatarioNotificacion, Prioridad
+from contratos.models import Contrato, Empresa, Supervisor
+from tickets.models import Ticket, TicketActuacion
 from usuarios.models import RolUsuario, Usuario
 
 
@@ -210,6 +213,12 @@ class AdminUsuariosAPITestCase(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertTrue(Area.objects.filter(pk=self.area.id).exists())
 
+    def test_admin_no_puede_eliminarse_a_si_mismo(self):
+        response = self.client.delete(f'/api/configuracion/admin/usuarios/{self.admin.id}/')
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.data['detail'], 'No puedes eliminar tu propia cuenta.')
+        self.assertTrue(Usuario.objects.filter(pk=self.admin.id).exists())
+
 
 class DatosInicialesAreasTestCase(TestCase):
     def test_datos_iniciales_asignan_area_sin_sobrescribir_asignaciones(self):
@@ -229,3 +238,69 @@ class DatosInicialesAreasTestCase(TestCase):
         self.assertFalse(Usuario.objects.filter(
             rol=RolUsuario.SUPERVISOR_EMPRESA, area__isnull=False,
         ).exists())
+
+
+class BorrarDatosCommandTestCase(TestCase):
+    def test_borra_datos_y_deja_catalogos_mas_admin(self):
+        temp_media = tempfile.mkdtemp()
+        with override_settings(MEDIA_ROOT=temp_media):
+            os.makedirs(os.path.join(temp_media, "adjuntos_tickets"), exist_ok=True)
+            os.makedirs(os.path.join(temp_media, "borradores"), exist_ok=True)
+
+            area = Area.objects.create(nombre="Obras Municipales")
+            prioridad = Prioridad.objects.create(nombre="Alta", dias_habiles=3, orden=1)
+            DestinatarioNotificacion.objects.create(nombre="Externo", correo="externo@test.cl")
+
+            Usuario.objects.create_user(
+                email="otro@test.cl",
+                password="pass1234",
+                nombre="Otro Usuario",
+                rol=RolUsuario.USUARIO_MUNICIPAL,
+                area=area,
+            )
+
+            empresa = Empresa.objects.create(rut="11111111-1", nombre="Empresa Test")
+            contrato = Contrato.objects.create(
+                codigo="CT-2026-001",
+                nombre="Contrato Test",
+                empresa=empresa,
+                fecha_inicio="2026-01-01",
+                fecha_termino="2026-12-31",
+            )
+
+            ticket = Ticket.objects.create(
+                codigo="FIS-2026-0001",
+                numero=1,
+                empresa=empresa,
+                area=area,
+                contrato=contrato,
+                prioridad=prioridad,
+                creado_por=Usuario.objects.get(email="otro@test.cl"),
+                estado="ABIERTO",
+                descripcion="Ticket de prueba",
+                plazo_dias_habiles=3,
+                fecha_vencimiento="2026-12-31",
+            )
+            TicketActuacion.objects.create(
+                ticket=ticket, tipo="creacion", usuario=Usuario.objects.get(email="otro@test.cl")
+            )
+
+            call_command("borrar_datos", "--noinput", stdout=StringIO())
+
+            self.assertEqual(Ticket.objects.count(), 0)
+            self.assertEqual(TicketActuacion.objects.count(), 0)
+            self.assertEqual(Empresa.objects.count(), 0)
+            self.assertEqual(Contrato.objects.count(), 0)
+            self.assertEqual(DestinatarioNotificacion.objects.count(), 0)
+
+            self.assertEqual(Usuario.objects.count(), 1)
+            admin = Usuario.objects.get()
+            self.assertEqual(admin.email, "admin@nacimiento.cl")
+            self.assertTrue(admin.check_password("admin1234"))
+            self.assertEqual(admin.rol, RolUsuario.ADMINISTRADOR)
+
+            self.assertEqual(Area.objects.count(), 1)
+            self.assertEqual(Prioridad.objects.count(), 1)
+
+            self.assertFalse(os.path.exists(os.path.join(temp_media, "adjuntos_tickets")))
+            self.assertFalse(os.path.exists(os.path.join(temp_media, "borradores")))

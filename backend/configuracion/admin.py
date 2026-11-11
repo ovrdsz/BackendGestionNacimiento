@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from .models import Area, Feriado, ParametroSistema, Prioridad, DestinatarioNotificacion
+from .models import Area, ParametroSistema, Prioridad, DestinatarioNotificacion
 
 
 @admin.register(Area)
@@ -15,13 +15,6 @@ class PrioridadAdmin(admin.ModelAdmin):
     list_display = ('nombre', 'dias_habiles', 'orden', 'activo')
     list_filter = ('activo',)
     ordering = ('orden', 'dias_habiles')
-
-
-@admin.register(Feriado)
-class FeriadoAdmin(admin.ModelAdmin):
-    list_display = ('fecha', 'descripcion')
-    search_fields = ('descripcion',)
-    ordering = ('fecha',)
 
 
 @admin.register(DestinatarioNotificacion)

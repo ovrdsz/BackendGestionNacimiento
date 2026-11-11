@@ -8,7 +8,7 @@ from django.db.models.functions import Lower
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError, PermissionDenied
 
-from configuracion.models import Feriado, Prioridad, Area, DestinatarioNotificacion
+from configuracion.models import Prioridad, Area, DestinatarioNotificacion
 from contratos.models import Empresa, Supervisor, Contrato
 from usuarios.models import Usuario, RolUsuario
 from .models import (
@@ -44,17 +44,10 @@ def tipo_adjunto_por_archivo(archivo) -> str:
 def calcular_fecha_vencimiento(fecha_inicio: date, dias_habiles: int) -> date:
     """
     Calcula la fecha de vencimiento sumando días hábiles a la fecha_inicio.
-    Excluye sábados, domingos y feriados registrados en el modelo Feriado.
+    Excluye sábados y domingos.
     """
     if dias_habiles <= 0:
         return fecha_inicio
-
-    feriados_set = set(
-        Feriado.objects.filter(
-            fecha__gte=fecha_inicio,
-            fecha__lte=fecha_inicio + timedelta(days=dias_habiles * 3 + 30)
-        ).values_list('fecha', flat=True)
-    )
 
     fecha_cursor = fecha_inicio
     dias_restantes = dias_habiles
@@ -62,7 +55,7 @@ def calcular_fecha_vencimiento(fecha_inicio: date, dias_habiles: int) -> date:
     while dias_restantes > 0:
         fecha_cursor += timedelta(days=1)
         # 5 = Sábado, 6 = Domingo
-        if fecha_cursor.weekday() < 5 and fecha_cursor not in feriados_set:
+        if fecha_cursor.weekday() < 5:
             dias_restantes -= 1
 
     return fecha_cursor
@@ -75,15 +68,11 @@ def contar_dias_habiles(desde: date, hasta: date) -> int:
     if desde >= hasta:
         return 0
 
-    feriados_set = set(
-        Feriado.objects.filter(fecha__gt=desde, fecha__lte=hasta).values_list('fecha', flat=True)
-    )
-
     dias = 0
     cursor = desde
     while cursor < hasta:
         cursor += timedelta(days=1)
-        if cursor.weekday() < 5 and cursor not in feriados_set:
+        if cursor.weekday() < 5:
             dias += 1
 
     return dias

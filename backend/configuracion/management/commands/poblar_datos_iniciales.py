@@ -1,9 +1,9 @@
 from django.core.management.base import BaseCommand
 from django.utils import timezone
-from datetime import timedelta, date
+from datetime import timedelta
 
 from usuarios.models import RolUsuario, Usuario
-from configuracion.models import Area, Prioridad, Feriado, ParametroSistema
+from configuracion.models import Area, Prioridad, ParametroSistema
 from contratos.models import Empresa, Contrato, OrdenCompra, Supervisor, EstadoOrdenCompra
 from tickets.models import (
     Ticket,
@@ -57,25 +57,7 @@ class Command(BaseCommand):
             areas_dict[obj.nombre] = obj
             self.stdout.write(f"  - Área '{obj.nombre}' lista.")
 
-        # 3. Feriados legales base
-        feriados_base = [
-            (date(2026, 1, 1), "Año Nuevo"),
-            (date(2026, 4, 3), "Viernes Santo"),
-            (date(2026, 4, 4), "Sábado Santo"),
-            (date(2026, 5, 1), "Día del Trabajo"),
-            (date(2026, 5, 21), "Día de las Glorias Navales"),
-            (date(2026, 9, 18), "Independencia Nacional"),
-            (date(2026, 9, 19), "Día de las Glorias del Ejército"),
-            (date(2026, 10, 12), "Encuentro de Dos Mundos"),
-            (date(2026, 10, 31), "Día Nacional de las Iglesias Evangélicas"),
-            (date(2026, 11, 1), "Día de Todos los Santos"),
-            (date(2026, 12, 8), "Inmaculada Concepción"),
-            (date(2026, 12, 25), "Navidad"),
-        ]
-        for f_fecha, f_motivo in feriados_base:
-            Feriado.objects.update_or_create(fecha=f_fecha, defaults={"descripcion": f_motivo})
-
-        # 4. Parámetros del Sistema
+        # 3. Parámetros del Sistema
         ParametroSistema.objects.update_or_create(
             clave="FRECUENCIA_RECORDATORIO_DIAS",
             defaults={"valor": "1", "descripcion": "Días de frecuencia para emitir recordatorios de tickets vencidos"},

@@ -8,7 +8,7 @@ from rest_framework.test import APIClient
 from rest_framework import status
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
-from configuracion.models import Area, Prioridad, Feriado
+from configuracion.models import Area, Prioridad
 from contratos.models import Empresa, Supervisor, Contrato
 from usuarios.models import Usuario, RolUsuario
 from .models import (
@@ -82,19 +82,13 @@ class ServiciosTicketsTestCase(ArchivosTemporalesMixin, TestCase):
             area=self.area,
         )
 
-    def test_calcular_fecha_vencimiento_sin_feriados(self):
+    def test_calcular_fecha_vencimiento(self):
         inicio = date(2026, 10, 2)
         vencimiento = calcular_fecha_vencimiento(inicio, 1)
         self.assertEqual(vencimiento, date(2026, 10, 5))
 
         vencimiento_5 = calcular_fecha_vencimiento(inicio, 5)
         self.assertEqual(vencimiento_5, date(2026, 10, 9))
-
-    def test_calcular_fecha_vencimiento_con_feriado(self):
-        Feriado.objects.create(fecha=date(2026, 10, 12), descripcion="Encuentro de Dos Mundos")
-        inicio = date(2026, 10, 9)
-        vencimiento = calcular_fecha_vencimiento(inicio, 1)
-        self.assertEqual(vencimiento, date(2026, 10, 13))
 
     def test_calcular_dias_restantes(self):
         hoy = date(2026, 10, 5)

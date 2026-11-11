@@ -45,20 +45,6 @@ class Prioridad(models.Model):
         return f"{self.nombre} ({self.dias_habiles} días hábiles)"
 
 
-class Feriado(models.Model):
-    fecha = models.DateField(unique=True, verbose_name="Fecha del feriado")
-    descripcion = models.CharField(max_length=150, blank=True, null=True, verbose_name="Motivo / Descripción")
-
-    class Meta:
-        db_table = "feriados"
-        verbose_name = "Feriado"
-        verbose_name_plural = "Feriados"
-        ordering = ["fecha"]
-
-    def __str__(self):
-        return f"{self.fecha} - {self.descripcion or 'Feriado'}"
-
-
 class DestinatarioNotificacion(models.Model):
     nombre = models.CharField(max_length=150, verbose_name="Nombre")
     correo = models.EmailField(unique=True, verbose_name="Correo electrónico")

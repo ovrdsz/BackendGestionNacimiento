@@ -47,7 +47,6 @@ docker compose exec web python manage.py poblar_datos_iniciales
 Este comando carga:
 - Prioridades oficiales (Urgente, Muy Alta, Alta, Normal, Baja).
 - Áreas municipales de fiscalización.
-- Feriados legales vigentes en Chile.
 - Parámetros de sistema.
 - Empresas y contratos de prueba.
 - Cuentas de usuario de prueba (detalladas abajo).

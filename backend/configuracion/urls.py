@@ -5,8 +5,6 @@ from .views import (
     AreaDetailView,
     PrioridadListView,
     PrioridadDetailView,
-    FeriadoListView,
-    FeriadoDetailView,
     DestinatarioNotificacionListView,
     DestinatarioNotificacionDetailView,
     ParametroSistemaListView,
@@ -32,12 +30,6 @@ urlpatterns = [
     path('prioridades/<int:pk>/', PrioridadDetailView.as_view(), name='prioridad-detail'),
     path('configuracion/prioridades/', PrioridadListView.as_view(), name='config-prioridad-list'),
     path('configuracion/prioridades/<int:pk>/', PrioridadDetailView.as_view(), name='config-prioridad-detail'),
-
-    # Feriados:
-    path('feriados/', FeriadoListView.as_view(), name='feriado-list'),
-    path('feriados/<int:pk>/', FeriadoDetailView.as_view(), name='feriado-detail'),
-    path('configuracion/feriados/', FeriadoListView.as_view(), name='config-feriado-list'),
-    path('configuracion/feriados/<int:pk>/', FeriadoDetailView.as_view(), name='config-feriado-detail'),
 
     # Destinatarios de notificación:
     path('configuracion/destinatarios/', DestinatarioNotificacionListView.as_view(), name='config-destinatarios-list'),

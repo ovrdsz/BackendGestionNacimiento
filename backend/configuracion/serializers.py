@@ -5,7 +5,7 @@ from rest_framework.validators import UniqueValidator
 from contratos.models import Empresa, Supervisor
 from usuarios.models import RolUsuario, Usuario, validar_area_usuario
 from usuarios.serializers import AreaResumenSerializer
-from .models import Area, Prioridad, Feriado, ParametroSistema, DestinatarioNotificacion
+from .models import Area, Prioridad, ParametroSistema, DestinatarioNotificacion
 
 
 class ConfiguracionSistemaSerializer(serializers.Serializer):
@@ -36,16 +36,6 @@ class PrioridadSerializer(serializers.ModelSerializer):
 
     def get_codigo(self, obj) -> str:
         return obj.nombre.upper().replace(' ', '_')
-
-
-class FeriadoSerializer(serializers.ModelSerializer):
-    nombre = serializers.CharField(source='descripcion', default='', allow_blank=True)
-    activo = serializers.BooleanField(default=True)
-    irrenunciable = serializers.BooleanField(default=False)
-
-    class Meta:
-        model = Feriado
-        fields = ['id', 'fecha', 'nombre', 'descripcion', 'activo', 'irrenunciable']
 
 
 class DestinatarioNotificacionSerializer(serializers.ModelSerializer):
