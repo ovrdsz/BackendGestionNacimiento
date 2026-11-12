@@ -122,6 +122,36 @@ class ServiciosTicketsTestCase(ArchivosTemporalesMixin, TestCase):
         self.assertEqual(ticket.adjuntos.count(), 1)
         self.assertEqual(ticket.actuaciones.count(), 1)
 
+    def test_rechaza_descripcion_demasiado_larga(self):
+        with self.assertRaises(ValidationError):
+            crear_ticket_servicio(
+                creador=self.inspector,
+                empresa=self.empresa,
+                area=self.area,
+                prioridad=self.prioridad_5d,
+                descripcion="x" * 2001,
+                fecha_observacion=date(2026, 10, 5),
+            )
+
+    def test_rechaza_actuacion_demasiado_larga(self):
+        ticket = crear_ticket_servicio(
+            creador=self.inspector,
+            empresa=self.empresa,
+            area=self.area,
+            supervisor=self.supervisor,
+            prioridad=self.prioridad_5d,
+            descripcion="Observación inicial",
+            fecha_observacion=date(2026, 10, 5),
+        )
+
+        with self.assertRaises(ValidationError):
+            registrar_actuacion_servicio(
+                ticket=ticket,
+                usuario=self.usuario_sup,
+                tipo="respuesta",
+                texto="x" * 2001,
+            )
+
     def test_supervisor_responde_ticket(self):
         ticket = crear_ticket_servicio(
             creador=self.inspector,
@@ -493,6 +523,16 @@ class APITicketsTestCase(ArchivosTemporalesMixin, TestCase):
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.ticket.refresh_from_db()
         self.assertEqual(self.ticket.estado, EstadoTicket.RESPONDIDO)
+
+    def test_actuacion_rechaza_texto_demasiado_largo(self):
+        self.client.force_authenticate(user=self.usuario_sup)
+        response = self.client.post(
+            f'/api/tickets/{self.ticket.codigo}/actuaciones/',
+            {"tipo": "RESPUESTA", "texto": "x" * 2001},
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('detail', response.data)
 
     def test_conformidad_y_cierre_endpoints(self):
         # 1. Supervisor responde

@@ -22,6 +22,9 @@ class ConfiguracionSistemaSerializer(serializers.Serializer):
 
 class AreaSerializer(serializers.ModelSerializer):
     activa = serializers.BooleanField(source='activo', default=True)
+    descripcion = serializers.CharField(
+        required=False, allow_blank=True, allow_null=True, max_length=1000
+    )
 
     class Meta:
         model = Area
@@ -55,6 +58,7 @@ class DestinatarioNotificacionSerializer(serializers.ModelSerializer):
 class AdminUsuarioSerializer(serializers.ModelSerializer):
     correo = serializers.EmailField(
         source='email',
+        max_length=150,
         validators=[UniqueValidator(queryset=Usuario.objects.all())],
     )
     rol = serializers.ChoiceField(choices=['MUNICIPAL', 'EMPRESA'])
@@ -68,7 +72,9 @@ class AdminUsuarioSerializer(serializers.ModelSerializer):
         allow_null=True,
     )
     area = AreaResumenSerializer(read_only=True, allow_null=True)
-    password = serializers.CharField(write_only=True, required=False, min_length=8)
+    password = serializers.CharField(
+        write_only=True, required=False, min_length=8, max_length=128
+    )
 
     ROLES_POR_CARGO = {
         'ADMINISTRADOR': RolUsuario.ADMINISTRADOR,

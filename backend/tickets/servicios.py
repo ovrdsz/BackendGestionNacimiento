@@ -29,6 +29,8 @@ from .acceso import (
     puede_gestionar_ticket, puede_reabrir_ticket,
 )
 
+MAX_TEXTO_LARGO = 2000
+
 
 def hoy_en_chile() -> date:
     """Retorna la fecha actual en la zona horaria del sistema (America/Santiago)."""
@@ -192,6 +194,10 @@ def crear_ticket_servicio(
     """
     Crea un nuevo ticket con correlativo, calcula su vencimiento y registra la primera actuación.
     """
+    if len(descripcion or '') > MAX_TEXTO_LARGO:
+        raise ValidationError({
+            'descripcion': f'La descripción no puede superar los {MAX_TEXTO_LARGO} caracteres.'
+        })
     validar_area_creacion(creador, area)
     if not es_borrador and not empresa.supervisores_activos.exists():
         raise ValidationError({'detail': Empresa.MENSAJE_SIN_SUPERVISORES})
@@ -291,6 +297,10 @@ def registrar_actuacion_servicio(
     Registra una actuación en la bitácora del ticket (comentario, respuesta, conformidad, cierre, etc.)
     y efectúa la transición de estado correspondiente.
     """
+    if len(texto or '') > MAX_TEXTO_LARGO:
+        raise ValidationError({
+            'detail': f'El texto no puede superar los {MAX_TEXTO_LARGO} caracteres.'
+        })
     # La validación y la escritura usan el estado vigente bajo el mismo bloqueo.
     ticket = Ticket.objects.select_for_update().get(pk=ticket.pk)
     validar_participacion(usuario, ticket)

@@ -17,7 +17,7 @@ from .models import (
     Notificacion,
     TicketEnlaceConsulta,
 )
-from .servicios import calcular_dias_restantes
+from .servicios import MAX_TEXTO_LARGO, calcular_dias_restantes
 from .acceso import puede_participar, acciones_permitidas
 from .archivos import url_archivo_ticket
 
@@ -305,10 +305,10 @@ class CrearTicketSerializer(serializers.Serializer):
   area_id = serializers.IntegerField(required=False)
   prioridad = serializers.CharField()
   fecha_observacion = serializers.CharField()
-  descripcion = serializers.CharField()
-  direccion = serializers.CharField(required=False, allow_blank=True, default='')
-  sector = serializers.CharField(required=False, allow_blank=True, default='')
-  referencia = serializers.CharField(required=False, allow_blank=True, default='')
+  descripcion = serializers.CharField(max_length=MAX_TEXTO_LARGO)
+  direccion = serializers.CharField(required=False, allow_blank=True, default='', max_length=250)
+  sector = serializers.CharField(required=False, allow_blank=True, default='', max_length=150)
+  referencia = serializers.CharField(required=False, allow_blank=True, default='', max_length=250)
   latitud = serializers.DecimalField(max_digits=10, decimal_places=7, required=False, allow_null=True)
   longitud = serializers.DecimalField(max_digits=10, decimal_places=7, required=False, allow_null=True)
   es_borrador = serializers.BooleanField(required=False, default=False)
@@ -316,19 +316,19 @@ class CrearTicketSerializer(serializers.Serializer):
 
 class RegistrarActuacionRequestSerializer(serializers.Serializer):
   tipo = serializers.CharField(required=False, help_text="RESPUESTA, COMENTARIO, SOLICITUD_SUBSANACION, etc.")
-  texto = serializers.CharField(required=False, allow_blank=True, default='')
+  texto = serializers.CharField(required=False, allow_blank=True, default='', max_length=MAX_TEXTO_LARGO)
   fotos = serializers.ListField(child=serializers.FileField(), required=False)
 
 
 class ComentarioAccionRequestSerializer(serializers.Serializer):
-  texto = serializers.CharField(required=False, allow_blank=True, default='')
-  comment = serializers.CharField(required=False, allow_blank=True, default='')
+  texto = serializers.CharField(required=False, allow_blank=True, default='', max_length=MAX_TEXTO_LARGO)
+  comment = serializers.CharField(required=False, allow_blank=True, default='', max_length=MAX_TEXTO_LARGO)
   fotos = serializers.ListField(child=serializers.FileField(), required=False)
 
 
 class ReabrirRequestSerializer(serializers.Serializer):
-  texto = serializers.CharField(required=False, allow_blank=True, default='')
-  reason = serializers.CharField(required=False, allow_blank=True, default='')
+  texto = serializers.CharField(required=False, allow_blank=True, default='', max_length=MAX_TEXTO_LARGO)
+  reason = serializers.CharField(required=False, allow_blank=True, default='', max_length=MAX_TEXTO_LARGO)
 
 
 class EnlaceConsultaResponseSerializer(serializers.Serializer):

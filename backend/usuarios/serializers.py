@@ -68,5 +68,7 @@ class UsuarioSerializer(serializers.ModelSerializer):
 
 
 class LoginSerializer(serializers.Serializer):
-    correo = serializers.EmailField(required=True)
-    password = serializers.CharField(required=True, write_only=True)
+    correo = serializers.EmailField(required=True, max_length=150)
+    password = serializers.CharField(
+        required=True, write_only=True, max_length=128
+    )
