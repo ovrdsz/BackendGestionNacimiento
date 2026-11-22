@@ -12,11 +12,11 @@ class Command(BaseCommand):
         hoy = hoy_en_chile()
         self.stdout.write(f"Iniciando revisión de vencimientos al día {hoy}...")
 
-        # Tickets que han superado el plazo y no están cerrados ni con conformidad
+        # Tickets que han superado el plazo (el día de vencimiento aún cuenta como vigente)
         estados_vencibles = (EstadoTicket.ABIERTO, EstadoTicket.REQUIERE_NUEVA_SUBSANACION)
         tickets_por_vencer = Ticket.objects.filter(
             estado__in=estados_vencibles,
-            fecha_vencimiento__lte=hoy,
+            fecha_vencimiento__lt=hoy,
             es_borrador=False,
         )
         candidatos = list(tickets_por_vencer.values_list('pk', flat=True))
@@ -31,7 +31,7 @@ class Command(BaseCommand):
             with transaction.atomic():
                 ticket = Ticket.objects.select_for_update().filter(
                     pk=ticket_id, estado__in=estados_vencibles,
-                    fecha_vencimiento__lte=hoy, es_borrador=False,
+                    fecha_vencimiento__lt=hoy, es_borrador=False,
                 ).first()
                 if ticket is None:
                     continue

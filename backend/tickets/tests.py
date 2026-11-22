@@ -1,4 +1,4 @@
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from tempfile import TemporaryDirectory
 from django.test import TestCase, override_settings
 from django.utils import timezone
@@ -25,6 +25,7 @@ from .servicios import (
     calcular_dias_restantes,
     generar_codigo_ticket,
     crear_ticket_servicio,
+    hoy_en_chile,
     registrar_actuacion_servicio,
 )
 
@@ -574,7 +575,7 @@ class APITicketsTestCase(ArchivosTemporalesMixin, TestCase):
             empresa=self.empresa,
             area=self.area,
         )
-        crear_ticket_servicio(
+        ticket_otro_supervisor = crear_ticket_servicio(
             creador=self.admin,
             empresa=self.empresa,
             area=self.area,
@@ -583,7 +584,7 @@ class APITicketsTestCase(ArchivosTemporalesMixin, TestCase):
             descripcion="Otro supervisor en el mismo periodo",
             fecha_observacion=date(2026, 10, 6),
         )
-        crear_ticket_servicio(
+        ticket_fuera = crear_ticket_servicio(
             creador=self.admin,
             empresa=self.empresa,
             area=self.area,
@@ -592,6 +593,14 @@ class APITicketsTestCase(ArchivosTemporalesMixin, TestCase):
             descripcion="Mismo supervisor fuera del periodo",
             fecha_observacion=date(2025, 12, 1),
         )
+        for ticket, creado in (
+            (self.ticket, datetime(2026, 10, 5)),
+            (ticket_otro_supervisor, datetime(2026, 10, 6)),
+            (ticket_fuera, datetime(2025, 12, 1)),
+        ):
+            Ticket.objects.filter(pk=ticket.pk).update(
+                fecha_creacion=timezone.make_aware(creado)
+            )
 
         self._respuestas_para_filtro()
         self.client.force_authenticate(user=self.admin)
@@ -606,6 +615,153 @@ class APITicketsTestCase(ArchivosTemporalesMixin, TestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.data['total'], 1)
         self.assertEqual(response.data['por_estado'][EstadoTicket.RESPONDIDO], 1)
+
+    def test_resumen_cuenta_vencidos_por_fecha_incluso_respondidos(self):
+        vencido = crear_ticket_servicio(
+            creador=self.admin,
+            empresa=self.empresa,
+            area=self.area,
+            supervisor=self.supervisor,
+            prioridad=self.prioridad,
+            descripcion="Fuera de plazo con respuesta",
+            fecha_observacion=date(2026, 10, 5),
+        )
+        Ticket.objects.filter(pk=vencido.pk).update(
+            estado=EstadoTicket.RESPONDIDO,
+            fecha_vencimiento=hoy_en_chile() - timedelta(days=1),
+        )
+
+        self.client.force_authenticate(user=self.admin)
+        response = self.client.get('/api/tickets/resumen/', {'estado': 'RESPONDIDO'})
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data['vencidos'], 1)
+        self.assertEqual(response.data['por_estado'][EstadoTicket.VENCIDO], 0)
+
+    def test_resumen_todo_el_periodo_omite_la_ventana_de_30_dias(self):
+        antiguo = crear_ticket_servicio(
+            creador=self.admin,
+            empresa=self.empresa,
+            area=self.area,
+            supervisor=self.supervisor,
+            prioridad=self.prioridad,
+            descripcion="Ticket antiguo",
+            fecha_observacion=date(2025, 1, 2),
+        )
+        Ticket.objects.filter(pk=antiguo.pk).update(
+            fecha_creacion=timezone.make_aware(datetime(2025, 1, 2))
+        )
+
+        self.client.force_authenticate(user=self.admin)
+        ventana = self.client.get('/api/tickets/resumen/')
+        todo = self.client.get('/api/tickets/resumen/', {'todo': '1'})
+
+        self.assertEqual(ventana.data['total'], 1)
+        self.assertEqual(todo.data['total'], 2)
+
+    def test_resumen_tiempo_respuesta_usa_la_primera_respuesta_de_empresa(self):
+        ticket = crear_ticket_servicio(
+            creador=self.admin,
+            empresa=self.empresa,
+            area=self.area,
+            supervisor=self.supervisor,
+            prioridad=self.prioridad,
+            descripcion="Con dos respuestas",
+            fecha_observacion=date(2026, 10, 1),
+        )
+        Ticket.objects.filter(pk=ticket.pk).update(
+            fecha_creacion=timezone.make_aware(datetime(2026, 10, 1, 10, 0)),
+            estado=EstadoTicket.SUBSANADO_CONFORME,
+            fecha_subsanado=timezone.make_aware(datetime(2026, 11, 20, 10, 0)),
+        )
+        for dia in (4, 8):
+            actuacion = TicketActuacion.objects.create(
+                ticket=ticket,
+                usuario=self.usuario_sup,
+                tipo=TipoActuacion.RESPUESTA_EMPRESA,
+                ciclo=1,
+                contenido=f"Respuesta {dia}",
+                estado_anterior=EstadoTicket.ABIERTO,
+                estado_nuevo=EstadoTicket.RESPONDIDO,
+            )
+            TicketActuacion.objects.filter(pk=actuacion.pk).update(
+                created_at=timezone.make_aware(datetime(2026, 10, dia, 10, 0))
+            )
+
+        self.client.force_authenticate(user=self.admin)
+        response = self.client.get(
+            '/api/tickets/resumen/', {'empresa': self.empresa.rut, 'todo': '1'}
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data['respondidos'], 1)
+        self.assertEqual(
+            response.data['tiempo_respuesta'], {'promedio_dias': 3.0, 'muestra': 1}
+        )
+
+    def test_listado_filtra_vencidos_y_abiertos(self):
+        vencido = crear_ticket_servicio(
+            creador=self.admin,
+            empresa=self.empresa,
+            area=self.area,
+            supervisor=self.supervisor,
+            prioridad=self.prioridad,
+            descripcion="Vencido con respuesta",
+            fecha_observacion=date(2026, 10, 5),
+        )
+        cerrado = crear_ticket_servicio(
+            creador=self.admin,
+            empresa=self.empresa,
+            area=self.area,
+            supervisor=self.supervisor,
+            prioridad=self.prioridad,
+            descripcion="Vencido y cerrado",
+            fecha_observacion=date(2026, 10, 5),
+        )
+        Ticket.objects.filter(pk=vencido.pk).update(
+            estado=EstadoTicket.RESPONDIDO,
+            fecha_vencimiento=hoy_en_chile() - timedelta(days=1),
+        )
+        Ticket.objects.filter(pk=cerrado.pk).update(
+            estado=EstadoTicket.CERRADO,
+            fecha_vencimiento=hoy_en_chile() - timedelta(days=1),
+        )
+
+        self.client.force_authenticate(user=self.admin)
+        vencidos = self.client.get(
+            '/api/tickets/', {'vencidos': '1', 'page_size': 100}
+        )
+        codigos_vencidos = {t['codigo'] for t in vencidos.data['results']}
+        self.assertIn(vencido.codigo, codigos_vencidos)
+        self.assertNotIn(cerrado.codigo, codigos_vencidos)
+
+        abiertos = self.client.get(
+            '/api/tickets/', {'abiertos': '1', 'page_size': 100}
+        )
+        codigos_abiertos = {t['codigo'] for t in abiertos.data['results']}
+        self.assertIn(vencido.codigo, codigos_abiertos)
+        self.assertNotIn(cerrado.codigo, codigos_abiertos)
+
+    def test_listado_filtra_por_fecha_de_creacion(self):
+        antiguo = crear_ticket_servicio(
+            creador=self.admin,
+            empresa=self.empresa,
+            area=self.area,
+            supervisor=self.supervisor,
+            prioridad=self.prioridad,
+            descripcion="Registrado en 2025",
+            fecha_observacion=date(2025, 1, 2),
+        )
+        Ticket.objects.filter(pk=antiguo.pk).update(
+            fecha_creacion=timezone.make_aware(datetime(2025, 1, 2))
+        )
+
+        self.client.force_authenticate(user=self.admin)
+        response = self.client.get('/api/tickets/', {'fecha_desde': '2026-10-01'})
+        codigos = {t['codigo'] for t in response.data['results']}
+
+        self.assertIn(self.ticket.codigo, codigos)
+        self.assertNotIn(antiguo.codigo, codigos)
 
     def test_resumen_supervisor_solo_incluye_actividad_de_su_empresa(self):
         otra_empresa = Empresa.objects.create(
@@ -694,8 +850,7 @@ class APITicketsTestCase(ArchivosTemporalesMixin, TestCase):
             descripcion="Mismo contexto, estado distinto",
             fecha_observacion=date(2026, 10, 6),
         )
-        Ticket.objects.filter(pk=ticket_vencido.pk).update(estado=EstadoTicket.VENCIDO)
-        crear_ticket_servicio(
+        ticket_otra_area = crear_ticket_servicio(
             creador=self.admin,
             empresa=self.empresa,
             area=otra_area,
@@ -704,7 +859,7 @@ class APITicketsTestCase(ArchivosTemporalesMixin, TestCase):
             descripcion="Otra área",
             fecha_observacion=date(2026, 10, 6),
         )
-        crear_ticket_servicio(
+        ticket_otro_supervisor = crear_ticket_servicio(
             creador=self.admin,
             empresa=self.empresa,
             area=self.area,
@@ -713,7 +868,7 @@ class APITicketsTestCase(ArchivosTemporalesMixin, TestCase):
             descripcion="Otro supervisor",
             fecha_observacion=date(2026, 10, 6),
         )
-        crear_ticket_servicio(
+        ticket_otra_empresa = crear_ticket_servicio(
             creador=self.admin,
             empresa=otra_empresa,
             area=self.area,
@@ -722,7 +877,7 @@ class APITicketsTestCase(ArchivosTemporalesMixin, TestCase):
             descripcion="Otra empresa",
             fecha_observacion=date(2026, 10, 6),
         )
-        crear_ticket_servicio(
+        ticket_fuera = crear_ticket_servicio(
             creador=self.admin,
             empresa=self.empresa,
             area=self.area,
@@ -731,6 +886,20 @@ class APITicketsTestCase(ArchivosTemporalesMixin, TestCase):
             descripcion="Fuera del rango de fechas",
             fecha_observacion=date(2025, 12, 1),
         )
+        Ticket.objects.filter(pk=ticket_vencido.pk).update(
+            estado=EstadoTicket.VENCIDO,
+            fecha_creacion=timezone.make_aware(datetime(2026, 10, 6)),
+        )
+        for ticket, creado in (
+            (self.ticket, datetime(2026, 10, 5)),
+            (ticket_otra_area, datetime(2026, 10, 6)),
+            (ticket_otro_supervisor, datetime(2026, 10, 6)),
+            (ticket_otra_empresa, datetime(2026, 10, 6)),
+            (ticket_fuera, datetime(2025, 12, 1)),
+        ):
+            Ticket.objects.filter(pk=ticket.pk).update(
+                fecha_creacion=timezone.make_aware(creado)
+            )
 
         self._respuestas_para_filtro()
         self.client.force_authenticate(user=self.admin)
@@ -857,10 +1026,26 @@ class APITicketsTestCase(ArchivosTemporalesMixin, TestCase):
         )
         self.assertEqual(ticket_vencido.estado, EstadoTicket.ABIERTO)
 
+        # Un ticket que vence hoy todavía está dentro del plazo.
+        ticket_vence_hoy = crear_ticket_servicio(
+            creador=self.admin,
+            empresa=self.empresa,
+            area=self.area,
+            supervisor=self.supervisor,
+            prioridad=self.prioridad,
+            descripcion="Ticket que vence hoy",
+            fecha_observacion=date(2026, 9, 1),
+        )
+        Ticket.objects.filter(pk=ticket_vence_hoy.pk).update(
+            fecha_vencimiento=hoy_en_chile()
+        )
+
         # Ejecutar comando
         call_command('revisar_vencimientos')
         ticket_vencido.refresh_from_db()
+        ticket_vence_hoy.refresh_from_db()
         self.assertEqual(ticket_vencido.estado, EstadoTicket.VENCIDO)
+        self.assertEqual(ticket_vence_hoy.estado, EstadoTicket.ABIERTO)
 
     def test_comando_emitir_recordatorios(self):
         # Ejecutar comando de recordatorios

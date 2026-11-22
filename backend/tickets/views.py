@@ -70,8 +70,10 @@ class TicketListCreateView(APIView):
             OpenApiParameter('creador', OpenApiTypes.STR, description='RUT o nombre del usuario creador'),
             OpenApiParameter('estado', OpenApiTypes.STR, description='Estado del ticket (ej: ABIERTO, RESPONDIDO)'),
             OpenApiParameter('prioridad', OpenApiTypes.STR, description='Prioridad (ej: NORMAL, URGENTE)'),
-            OpenApiParameter('fecha_desde', OpenApiTypes.DATE, description='Fecha observación desde (YYYY-MM-DD)'),
-            OpenApiParameter('fecha_hasta', OpenApiTypes.DATE, description='Fecha observación hasta (YYYY-MM-DD)'),
+            OpenApiParameter('fecha_desde', OpenApiTypes.DATE, description='Fecha de creación desde (YYYY-MM-DD)'),
+            OpenApiParameter('fecha_hasta', OpenApiTypes.DATE, description='Fecha de creación hasta (YYYY-MM-DD)'),
+            OpenApiParameter('vencidos', OpenApiTypes.STR, description='1 para tickets fuera de plazo y no cerrados'),
+            OpenApiParameter('abiertos', OpenApiTypes.STR, description='1 para excluir subsanados conformes y cerrados'),
             OpenApiParameter('vencimiento_desde', OpenApiTypes.DATE, description='Vencimiento desde (YYYY-MM-DD)'),
             OpenApiParameter('vencimiento_hasta', OpenApiTypes.DATE, description='Vencimiento hasta (YYYY-MM-DD)'),
             OpenApiParameter('cierre_desde', OpenApiTypes.DATE, description='Fecha de cierre desde (YYYY-MM-DD)'),
@@ -156,14 +158,24 @@ class TicketListCreateView(APIView):
                 | Q(prioridad__nombre__iexact=p_normalizada)
             )
 
-        # Filtros de fechas
+        # Filtros de fechas (por fecha de creación, como se etiqueta en la interfaz)
         fecha_desde = request.query_params.get('fecha_desde') or request.query_params.get('created_from')
         if fecha_desde:
-            queryset = queryset.filter(fecha_observacion__gte=fecha_desde)
+            queryset = queryset.filter(fecha_creacion__date__gte=fecha_desde)
 
         fecha_hasta = request.query_params.get('fecha_hasta') or request.query_params.get('created_to')
         if fecha_hasta:
-            queryset = queryset.filter(fecha_observacion__lte=fecha_hasta)
+            queryset = queryset.filter(fecha_creacion__date__lte=fecha_hasta)
+
+        # Atajos del dashboard: pendientes de plazo y tickets aún no cerrados.
+        estados_cerrados = (EstadoTicket.SUBSANADO_CONFORME, EstadoTicket.CERRADO)
+        if request.query_params.get('abiertos') == '1':
+            queryset = queryset.exclude(estado__in=estados_cerrados)
+        if request.query_params.get('vencidos') == '1':
+            queryset = (
+                queryset.filter(fecha_vencimiento__lt=hoy_en_chile())
+                .exclude(estado__in=estados_cerrados)
+            )
 
         vencimiento_desde = request.query_params.get('vencimiento_desde') or request.query_params.get('due_from')
         if vencimiento_desde:
@@ -623,11 +635,11 @@ class ReporteTicketsView(APIView):
 
         fecha_desde = request.query_params.get('fecha_desde')
         if fecha_desde:
-            queryset = queryset.filter(fecha_observacion__gte=fecha_desde)
+            queryset = queryset.filter(fecha_creacion__date__gte=fecha_desde)
 
         fecha_hasta = request.query_params.get('fecha_hasta')
         if fecha_hasta:
-            queryset = queryset.filter(fecha_observacion__lte=fecha_hasta)
+            queryset = queryset.filter(fecha_creacion__date__lte=fecha_hasta)
 
         alcance = request.query_params.get('alcance', 'resumen')
         serializer_class = TicketDetailSerializer if alcance == 'detalle' else TicketListSerializer

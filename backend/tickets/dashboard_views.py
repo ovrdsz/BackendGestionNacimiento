@@ -1,5 +1,5 @@
 from datetime import timedelta
-from django.db.models import Count, Q
+from django.db.models import Count, Min, Q
 from django.http import HttpResponse
 from django.utils import timezone
 from rest_framework.permissions import IsAuthenticated
@@ -7,7 +7,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from drf_spectacular.utils import extend_schema, OpenApiParameter, OpenApiTypes
 
-from .models import Ticket, TicketActuacion, EstadoTicket
+from .models import Ticket, TicketActuacion, EstadoTicket, TipoActuacion
 from .servicios import calcular_dias_restantes, hoy_en_chile
 from .serializers import ActuacionRecienteSerializer
 from .reportes import generar_pdf_listado_tickets, generar_pdf_timeline_ticket
@@ -22,6 +22,9 @@ class DashboardView(APIView):
         description="Retorna indicadores agregados, conteo por estados, serie temporal, tickets próximos a vencer y actividad reciente.",
         parameters=[
             OpenApiParameter('period', OpenApiTypes.STR, description='Periodo en días (30, 90, 365)'),
+            OpenApiParameter('fecha_desde', OpenApiTypes.DATE, description='Fecha de creación desde (YYYY-MM-DD)'),
+            OpenApiParameter('fecha_hasta', OpenApiTypes.DATE, description='Fecha de creación hasta (YYYY-MM-DD)'),
+            OpenApiParameter('todo', OpenApiTypes.STR, description='1 para todo el periodo, sin ventana de 30 días'),
             OpenApiParameter('empresa', OpenApiTypes.STR, description='Filtro por RUT o nombre de empresa'),
             OpenApiParameter('contrato', OpenApiTypes.STR, description='Filtro por código o ID de contrato'),
             OpenApiParameter('area', OpenApiTypes.STR, description='Filtro por área municipal'),
@@ -46,16 +49,17 @@ class DashboardView(APIView):
 
         queryset = tickets_visibles(user).filter(es_borrador=False)
 
-        # Filtro de periodo (el frontend envía fechas explícitas)
+        # El periodo se mide por fecha de creación del ticket.
         fecha_desde = request.query_params.get('fecha_desde')
         fecha_hasta = request.query_params.get('fecha_hasta')
+        todo = request.query_params.get('todo') == '1'
         queryset_periodo = queryset
         if fecha_desde:
-            queryset_periodo = queryset_periodo.filter(fecha_observacion__gte=fecha_desde)
-        else:
+            queryset_periodo = queryset_periodo.filter(fecha_creacion__date__gte=fecha_desde)
+        elif not todo:
             queryset_periodo = queryset_periodo.filter(fecha_creacion__date__gte=fecha_limite)
         if fecha_hasta:
-            queryset_periodo = queryset_periodo.filter(fecha_observacion__lte=fecha_hasta)
+            queryset_periodo = queryset_periodo.filter(fecha_creacion__date__lte=fecha_hasta)
 
         # Filtros adicionales
         empresa_param = request.query_params.get('empresa') or request.query_params.get('company_id')
@@ -106,12 +110,20 @@ class DashboardView(APIView):
 
         total_periodo = sum(conteo_estados.values())
 
+        # Vencidos por fecha: siguen pendientes aunque la empresa ya haya respondido.
+        estados_cerrados = (EstadoTicket.SUBSANADO_CONFORME, EstadoTicket.CERRADO)
+        vencidos = (
+            queryset_periodo.filter(fecha_vencimiento__lt=hoy)
+            .exclude(estado__in=estados_cerrados)
+            .count()
+        )
+
         # Segmentos visuales compatibles con el componente de Frontend Next.js
         segmentos = [
             {"label": "Abiertos", "valor": conteo_estados[EstadoTicket.ABIERTO], "color": "bg-azul"},
-            {"label": "Respondidos", "valor": conteo_estados[EstadoTicket.RESPONDIDO], "color": "bg-amarillo"},
+            {"label": "Pendientes de revisión", "valor": conteo_estados[EstadoTicket.RESPONDIDO], "color": "bg-amarillo"},
             {"label": "Requiere nueva subsanación", "valor": conteo_estados[EstadoTicket.REQUIERE_NUEVA_SUBSANACION], "color": "bg-rojo-300"},
-            {"label": "Vencidos", "valor": conteo_estados[EstadoTicket.VENCIDO], "color": "bg-rojo"},
+            {"label": "Vencidos sin respuesta", "valor": conteo_estados[EstadoTicket.VENCIDO], "color": "bg-rojo"},
             {"label": "Subsanados conforme", "valor": conteo_estados[EstadoTicket.SUBSANADO_CONFORME], "color": "bg-verde"},
             {"label": "Cerrados", "valor": conteo_estados[EstadoTicket.CERRADO], "color": "bg-ink-200"},
         ]
@@ -157,20 +169,22 @@ class DashboardView(APIView):
         dias_cierre = [(t.fecha_cierre.date() - t.fecha_creacion.date()).days for t in cerrados if t.fecha_cierre and t.fecha_creacion]
         promedio_cierre = round(sum(dias_cierre) / len(dias_cierre), 1) if dias_cierre else None
 
-        respondidos_count = (
-            conteo_estados.get(EstadoTicket.RESPONDIDO, 0)
-            + conteo_estados.get(EstadoTicket.SUBSANADO_CONFORME, 0)
-            + conteo_estados.get(EstadoTicket.CERRADO, 0)
-        )
-
-        subsanados = queryset_periodo.filter(fecha_subsanado__isnull=False)
-        dias_resp = [(t.fecha_subsanado.date() - t.fecha_creacion.date()).days for t in subsanados if t.fecha_subsanado and t.fecha_creacion]
+        respondidos_qs = queryset_periodo.annotate(
+            primera_respuesta=Min(
+                'actuaciones__created_at',
+                filter=Q(actuaciones__tipo=TipoActuacion.RESPUESTA_EMPRESA),
+            )
+        ).filter(primera_respuesta__isnull=False)
+        respuestas = list(respondidos_qs.values_list('fecha_creacion', 'primera_respuesta'))
+        dias_resp = [(primera.date() - creado.date()).days for creado, primera in respuestas]
         promedio_resp = round(sum(dias_resp) / len(dias_resp), 1) if dias_resp else None
+        respondidos_count = len(respuestas)
 
         return Response({
             "total": total_periodo,
             "periodo_dias": dias_periodo,
             "por_estado": conteo_estados,
+            "vencidos": vencidos,
             "respondidos": respondidos_count,
             "tiempo_respuesta": {
                 "promedio_dias": promedio_resp,
@@ -222,7 +236,7 @@ class ReporteTicketsPDFView(APIView):
 
         fecha_desde = request.query_params.get('fecha_desde')
         if fecha_desde:
-            queryset = queryset.filter(fecha_observacion__gte=fecha_desde)
+            queryset = queryset.filter(fecha_creacion__date__gte=fecha_desde)
             filtros_desc.append(f"Desde: {fecha_desde}")
 
         supervisor = request.query_params.get('supervisor') or request.query_params.get('supervisor_id')
