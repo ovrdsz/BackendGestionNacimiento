@@ -190,7 +190,7 @@ class AccesoTicketsTests(APITestCase):
         datos = {
             'empresa_id': self.empresa.pk, 'prioridad': 'Normal',
             'fecha_observacion': timezone.localdate().isoformat(), 'descripcion': 'Nueva observación',
-            'area_id': self.transito.pk,
+            'direccion': 'Av. Principal 456', 'area_id': self.transito.pk,
         }
         self.client.force_authenticate(self.creador)
         self.assertEqual(self.client.post('/api/tickets/', datos).status_code, 403)

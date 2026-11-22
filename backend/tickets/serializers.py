@@ -306,7 +306,7 @@ class CrearTicketSerializer(serializers.Serializer):
   prioridad = serializers.CharField()
   fecha_observacion = serializers.CharField()
   descripcion = serializers.CharField(max_length=MAX_TEXTO_LARGO)
-  direccion = serializers.CharField(required=False, allow_blank=True, default='', max_length=250)
+  direccion = serializers.CharField(max_length=250)
   sector = serializers.CharField(required=False, allow_blank=True, default='', max_length=150)
   referencia = serializers.CharField(required=False, allow_blank=True, default='', max_length=250)
   latitud = serializers.DecimalField(max_digits=10, decimal_places=7, required=False, allow_null=True)

@@ -446,6 +446,27 @@ class APITicketsTestCase(ArchivosTemporalesMixin, TestCase):
         self.assertEqual(response.data['codigo'], 'FIS-2026-0002')
         self.assertEqual(response.data['estado'], EstadoTicket.ABIERTO)
 
+    def test_crear_ticket_rechaza_direccion_vacia(self):
+        self.client.force_authenticate(user=self.admin)
+        payload = {
+            "empresa_rut": "76.123.456-7",
+            "supervisor_rut": "9.876.543-2",
+            "contrato": "CT-2024-018",
+            "area": "Obras Municipales",
+            "prioridad": "NORMAL",
+            "fecha_observacion": "2026-10-06",
+            "descripcion": "Falta de tapas de cámaras en vereda",
+            "direccion": "  ",
+        }
+
+        tickets_previos = Ticket.objects.count()
+
+        response = self.client.post('/api/tickets/', payload)
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("direccion", response.data)
+        self.assertEqual(Ticket.objects.count(), tickets_previos)
+
     def test_crear_ticket_guarda_coordenadas(self):
         self.client.force_authenticate(user=self.admin)
         payload = {
@@ -456,6 +477,7 @@ class APITicketsTestCase(ArchivosTemporalesMixin, TestCase):
             "prioridad": "NORMAL",
             "fecha_observacion": "2026-10-06",
             "descripcion": "Falta de tapas de cámaras en vereda",
+            "direccion": "Av. Principal 456",
             "latitud": "-33.4421400",
             "longitud": "-70.6534000",
         }
@@ -482,6 +504,7 @@ class APITicketsTestCase(ArchivosTemporalesMixin, TestCase):
             "prioridad": "NORMAL",
             "fecha_observacion": "2026-10-06",
             "descripcion": "Falta de tapas de cámaras en vereda",
+            "direccion": "Av. Principal 456",
             "fotos": [foto],
             "adjuntos": [documento],
         }
@@ -1064,6 +1087,7 @@ class APITicketsTestCase(ArchivosTemporalesMixin, TestCase):
             "prioridad": "NORMAL",
             "fecha_observacion": "2026-10-06",
             "descripcion": "Observación con asignación automática de contrato y supervisor",
+            "direccion": "Av. Principal 456",
         }
         response = self.client.post('/api/tickets/', payload)
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
@@ -1083,6 +1107,7 @@ class APITicketsTestCase(ArchivosTemporalesMixin, TestCase):
             "prioridad": "NORMAL",
             "fecha_observacion": "2026-10-06",
             "descripcion": "Intento de ticket sin contrato",
+            "direccion": "Av. Principal 456",
         }
         response = self.client.post('/api/tickets/', payload)
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)

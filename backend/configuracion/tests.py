@@ -220,6 +220,31 @@ class AdminUsuariosAPITestCase(APITestCase):
         self.assertTrue(Usuario.objects.filter(pk=self.admin.id).exists())
 
 
+class PrioridadesAPITestCase(APITestCase):
+    def setUp(self):
+        self.admin = Usuario.objects.create_user(
+            email='admin-prioridades@test.cl',
+            password='password123',
+            nombre='Administradora',
+            rol=RolUsuario.ADMINISTRADOR,
+        )
+        self.client.force_authenticate(user=self.admin)
+
+    def test_rechaza_prioridad_sin_dias_habiles(self):
+        response = self.client.post(
+            '/api/configuracion/prioridades/',
+            {'nombre': 'Sin plazo', 'dias_habiles': 0},
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(
+            response.data['dias_habiles'],
+            ['El plazo debe ser de al menos 1 día hábil.'],
+        )
+        self.assertFalse(Prioridad.objects.filter(nombre='Sin plazo').exists())
+
+
 class DatosInicialesAreasTestCase(TestCase):
     def test_datos_iniciales_asignan_area_sin_sobrescribir_asignaciones(self):
         transito = Area.objects.create(nombre='Tránsito')

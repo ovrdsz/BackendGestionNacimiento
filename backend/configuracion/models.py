@@ -1,3 +1,4 @@
+from django.core.validators import MinValueValidator
 from django.db import models
 
 
@@ -27,6 +28,7 @@ class Prioridad(models.Model):
     dias_habiles = models.PositiveIntegerField(
         verbose_name="Días hábiles",
         help_text="Plazo estándar asignado en días hábiles (ej. Urgente: 1, Normal: 5)",
+        validators=[MinValueValidator(1)],
     )
     orden = models.PositiveIntegerField(
         default=0,

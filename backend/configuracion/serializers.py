@@ -32,6 +32,10 @@ class AreaSerializer(serializers.ModelSerializer):
 
 
 class PrioridadSerializer(serializers.ModelSerializer):
+    dias_habiles = serializers.IntegerField(
+        min_value=1,
+        error_messages={'min_value': 'El plazo debe ser de al menos 1 día hábil.'},
+    )
     label = serializers.CharField(source='nombre', read_only=True)
     valor = serializers.SerializerMethodField()
     codigo = serializers.SerializerMethodField()
