@@ -38,6 +38,7 @@ class TipoActuacion(models.TextChoices):
     CONFORMIDAD = 'conformidad', 'Declaración de Conformidad'
     CIERRE = 'cierre', 'Cierre del Ticket'
     REAPERTURA = 'reapertura', 'Reapertura de Ticket'
+    EDICION = 'edicion', 'Edición de Ticket'
     ACTUALIZACION_CONTRATO = 'actualizacion_contrato', 'Actualización de Contrato'
     POR_VENCER_CONTRATO = 'por_vencer_contrato', 'Contrato por Vencer'
     VENCIMIENTO_CONTRATO = 'vencimiento_contrato', 'Contrato Vencido'
@@ -104,6 +105,15 @@ class Ticket(models.Model):
         on_delete=models.PROTECT,
         related_name='tickets_creados',
         verbose_name='Usuario creador',
+    )
+    responsable = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name='tickets_responsables',
+        null=True,
+        blank=True,
+        verbose_name='Responsable municipal',
+        help_text='Inspector, director o administrador a cargo de la revisión del ticket',
     )
 
     estado = models.CharField(

@@ -1,5 +1,5 @@
 from usuarios.acceso import es_administrador
-from .models import ParametroSistema
+from .models import ParametroSistema, RegistroConfiguracion
 
 
 def valor_parametro(clave):
@@ -21,11 +21,23 @@ def parametro_booleano(clave, defecto=False):
     return valor.strip().lower() in ('true', '1', 'si', 'yes')
 
 
-def guardar_parametro(clave, valor, descripcion):
+def guardar_parametro(clave, valor, descripcion, usuario=None):
+    anterior = valor_parametro(clave)
     ParametroSistema.objects.update_or_create(
         clave=clave,
         defaults={'valor': str(valor), 'descripcion': descripcion},
     )
+    if anterior is None or str(anterior) != str(valor):
+        RegistroConfiguracion.objects.create(
+            clave=clave,
+            valor_anterior='' if anterior is None else str(anterior),
+            valor_nuevo=str(valor),
+            usuario=usuario,
+        )
+
+
+def minutos_edicion_ticket():
+    return parametro_entero('MINUTOS_EDICION_TICKET', 30, minimo=1, maximo=30)
 
 
 def modificacion_fecha_habilitada():
@@ -47,3 +59,16 @@ def repetir_avisos_contrato():
 
 def frecuencia_avisos_contrato_dias():
     return parametro_entero('FRECUENCIA_AVISOS_CONTRATO_DIAS', 5)
+
+
+def dias_anticipacion_ticket():
+    return parametro_entero('DIAS_ANTICIPACION_TICKET', 2)
+
+
+def repetir_avisos_ticket():
+    return parametro_booleano('REPETIR_AVISOS_TICKET', True)
+
+
+def frecuencia_avisos_ticket_dias():
+    # clave heredada de la versión anterior del proyecto
+    return parametro_entero('FRECUENCIA_RECORDATORIO_DIAS', 1)

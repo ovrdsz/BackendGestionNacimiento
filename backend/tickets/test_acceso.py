@@ -84,9 +84,10 @@ class AccesoTicketsTests(APITestCase):
     def test_listados_y_reportes_respetan_area_y_empresa(self):
         casos = (
             (self.creador, {self.t1.codigo, self.t3.codigo}),
-            (self.director, {self.t1.codigo, self.t3.codigo}),
+            (self.director, {self.t1.codigo, self.t2.codigo, self.t3.codigo, self.t4.codigo}),
+            (self.sin_area, {self.t1.codigo, self.t2.codigo, self.t3.codigo, self.t4.codigo}),
             (self.sup2, {self.t1.codigo, self.t2.codigo}),
-            (self.sin_area, set()), (self.sin_perfil, set()),
+            (self.sin_perfil, set()),
             (self.admin, {self.t1.codigo, self.t2.codigo, self.t3.codigo, self.t4.codigo}),
         )
         for usuario, esperados in casos:
@@ -104,9 +105,10 @@ class AccesoTicketsTests(APITestCase):
 
     def test_dashboard_no_filtra_datos_de_otra_area_o_empresa(self):
         for usuario, esperados in (
-            (self.director, {self.t1.codigo, self.t3.codigo}),
+            (self.director, {self.t1.codigo, self.t2.codigo, self.t3.codigo, self.t4.codigo}),
+            (self.sin_area, {self.t1.codigo, self.t2.codigo, self.t3.codigo, self.t4.codigo}),
             (self.sup2, {self.t1.codigo, self.t2.codigo}),
-            (self.sin_perfil, set()), (self.sin_area, set()),
+            (self.sin_perfil, set()),
         ):
             self.client.force_authenticate(usuario)
             for ruta in ('/api/dashboard/', '/api/tickets/resumen/'):
@@ -133,7 +135,7 @@ class AccesoTicketsTests(APITestCase):
 
     def test_detalle_y_acciones_ajenos_no_son_accesibles_por_codigo_o_id(self):
         actuaciones = TicketActuacion.objects.count()
-        for usuario, ajeno in ((self.creador, self.t2), (self.sup2, self.t3), (self.sin_area, self.t1)):
+        for usuario, ajeno in ((self.creador, self.t2), (self.sup2, self.t3), (self.sin_perfil, self.t1)):
             self.client.force_authenticate(usuario)
             for identificador in (ajeno.codigo, str(ajeno.pk)):
                 with self.subTest(usuario=usuario.nombre, identificador=identificador):
@@ -198,7 +200,11 @@ class AccesoTicketsTests(APITestCase):
         respuesta = self.client.post('/api/tickets/', datos)
         self.assertEqual(respuesta.status_code, 201)
         self.assertEqual(Ticket.objects.get(pk=respuesta.data['id']).area, self.obras)
-        self.client.force_authenticate(self.sin_area)
+        inspector_sin_area = Usuario.objects.create_user(
+            email='inspector-sin-area@test.cl', nombre='Inspector sin área',
+            rol=RolUsuario.USUARIO_MUNICIPAL,
+        )
+        self.client.force_authenticate(inspector_sin_area)
         self.assertEqual(self.client.post('/api/tickets/', datos).status_code, 403)
 
     def test_area_inactiva_no_concede_acceso(self):
@@ -248,8 +254,42 @@ class AccesoTicketsTests(APITestCase):
         self.assertEqual([a['id'] for a in self.client.get('/api/configuracion/areas/').data], [self.obras.pk])
         self.assertEqual(self.client.get(f'/api/configuracion/areas/{self.transito.pk}/').status_code, 404)
         self.assertEqual(self.client.patch(f'/api/configuracion/areas/{self.obras.pk}/', {'nombre': 'Cambio'}).status_code, 403)
+        self.client.force_authenticate(self.director)
+        self.assertEqual(
+            {a['id'] for a in self.client.get('/api/configuracion/areas/').data},
+            {self.obras.pk, self.transito.pk},
+        )
+        self.assertEqual(self.client.patch(f'/api/configuracion/areas/{self.obras.pk}/', {'nombre': 'Cambio'}).status_code, 403)
         self.client.force_authenticate(self.sin_perfil)
         self.assertEqual(self.client.get('/api/configuracion/areas/').data, [])
+
+    def test_director_ve_y_actua_en_tickets_de_otra_area(self):
+        self.client.force_authenticate(self.director)
+        detalle = self.client.get(f'/api/tickets/{self.t2.codigo}/')
+        self.assertEqual(detalle.status_code, 200)
+        self.assertTrue(detalle.data['puede_participar'])
+        self.assertTrue(detalle.data['puede_editar'])
+        respuesta = self.client.post(f'/api/tickets/{self.t2.codigo}/actuaciones/', {
+            'tipo': 'COMENTARIO', 'texto': 'Comentario del director en otra área',
+        })
+        self.assertEqual(respuesta.status_code, 201)
+
+    def test_director_sin_area_ve_y_crea_en_cualquier_area(self):
+        self.client.force_authenticate(self.sin_area)
+        self.assertEqual(self.client.get('/api/tickets/').data['count'], 4)
+        respuesta = self.client.post('/api/tickets/', {
+            'empresa_id': self.empresa.pk, 'prioridad': 'Normal',
+            'fecha_observacion': timezone.localdate().isoformat(),
+            'descripcion': 'Ticket creado sin área asignada',
+            'direccion': 'Av. Principal 456', 'area_id': self.transito.pk,
+        }, format='json')
+        self.assertEqual(respuesta.status_code, 201)
+        self.assertEqual(Ticket.objects.get(pk=respuesta.data['id']).area, self.transito)
+
+    def test_director_recibe_avisos_de_tickets_de_otra_area(self):
+        TicketParticipante.objects.create(ticket=self.t2, usuario=self.director, rol='municipal')
+        notificar_evento_servicio(self.t2, TipoActuacion.COMENTARIO, 'Aviso', actor=self.otro_creador)
+        self.assertTrue(Notificacion.objects.filter(ticket=self.t2, usuario=self.director).exists())
 
     def test_supervisores_ven_contratos_y_ordenes_solo_de_su_empresa(self):
         otro = Contrato.objects.create(
@@ -282,9 +322,9 @@ class AccesoTicketsTests(APITestCase):
         self.assertEqual(self.client.get('/api/reportes/tickets.pdf').status_code, 200)
         self.assertEqual(set(listado.call_args.kwargs['tickets_qs'].values_list('pk', flat=True)), {self.t1.pk, self.t3.pk})
 
-    def test_enlaces_publicos_solo_director_del_area_o_admin(self):
+    def test_enlaces_publicos_director_y_admin(self):
         self.client.force_authenticate(self.director)
-        self.assertEqual(self.client.post(f'/api/tickets/{self.t2.codigo}/enlace-consulta/').status_code, 404)
+        self.assertEqual(self.client.post(f'/api/tickets/{self.t2.codigo}/enlace-consulta/').status_code, 200)
         self.assertEqual(self.client.post(f'/api/tickets/{self.t1.codigo}/enlace-consulta/').status_code, 200)
         self.client.force_authenticate(self.creador)
         self.assertEqual(self.client.post(f'/api/tickets/{self.t1.codigo}/enlace-consulta/').status_code, 403)
@@ -485,7 +525,8 @@ class AccesoTicketsTests(APITestCase):
         for usuario, accion, datos in (
             (self.sup2, 'actuaciones', {'tipo': 'RESPUESTA', 'texto': 'Reparado'}),
             (self.creador, 'conformidad', {}), (self.director, 'cerrar', {}),
-            (self.admin, 'reabrir', {}), (self.creador, 'conformidad', {}), (self.admin, 'cerrar', {}),
+            (self.admin, 'reabrir', {}), (self.sup2, 'actuaciones', {'tipo': 'RESPUESTA', 'texto': 'Reparado de nuevo'}),
+            (self.creador, 'conformidad', {}), (self.admin, 'cerrar', {}),
         ):
             self.client.force_authenticate(usuario)
             self.assertIn(self.client.post(f'/api/tickets/{ticket.codigo}/{accion}/', datos).status_code, (200, 201))
@@ -537,8 +578,35 @@ class AccesoTicketsTests(APITestCase):
                 self.assertEqual(self._accion(usuario, 'conformidad').status_code, 403)
                 self.assertEqual(self._accion(usuario, 'cerrar').status_code, 403)
 
+    def test_conformidad_exige_respuesta_pendiente_de_revision(self):
+        for estado in (
+            EstadoTicket.ABIERTO,
+            EstadoTicket.REQUIERE_NUEVA_SUBSANACION,
+            EstadoTicket.VENCIDO,
+        ):
+            with self.subTest(estado=estado):
+                self.t1.estado = estado
+                self.t1.save()
+                self.assertEqual(self._accion(self.creador, 'conformidad').status_code, 400)
+                detalle = self.client.get(f'/api/tickets/{self.t1.codigo}/').data
+                self.assertNotIn('CONFORMIDAD', detalle['acciones_permitidas'])
+
+        self.assertEqual(self._accion(self.sup2, 'actuaciones', tipo='RESPUESTA', texto='Reparado').status_code, 201)
+        self.client.force_authenticate(self.creador)
+        detalle = self.client.get(f'/api/tickets/{self.t1.codigo}/').data
+        self.assertIn('CONFORMIDAD', detalle['acciones_permitidas'])
+        self.assertEqual(self._accion(self.creador, 'conformidad').status_code, 200)
+
+    def test_nuevo_ciclo_exige_otra_respuesta_antes_de_conformar(self):
+        self.assertEqual(self._accion(self.sup2, 'actuaciones', tipo='RESPUESTA', texto='Primera respuesta').status_code, 201)
+        self.assertEqual(self._accion(self.creador, 'actuaciones', tipo='SOLICITUD_SUBSANACION', texto='Falta antecedente').status_code, 201)
+        self.assertEqual(self._accion(self.creador, 'conformidad').status_code, 400)
+        self.assertEqual(self._accion(self.sup2, 'actuaciones', tipo='RESPUESTA', texto='Antecedente completado').status_code, 201)
+        self.assertEqual(self._accion(self.creador, 'conformidad').status_code, 200)
+
     def test_reapertura_exige_nueva_conformidad_y_conserva_historial(self):
         self.assertEqual(self._accion(self.admin, 'cerrar').status_code, 400)
+        self.assertEqual(self._accion(self.sup2, 'actuaciones', tipo='RESPUESTA', texto='Reparado').status_code, 201)
         self.assertEqual(self._accion(self.creador, 'conformidad').status_code, 200)
         self.assertEqual(self._accion(self.creador, 'conformidad').status_code, 400)
         self.assertEqual(self._accion(self.director, 'cerrar').status_code, 200)
@@ -549,6 +617,7 @@ class AccesoTicketsTests(APITestCase):
             self.assertIsNone(getattr(self.t1, campo))
         self.assertEqual(self._accion(self.admin, 'cerrar').status_code, 400)
         self.assertEqual(self._accion(self.admin, 'reabrir').status_code, 400)
+        self.assertEqual(self._accion(self.sup2, 'actuaciones', tipo='RESPUESTA', texto='Reparado otra vez').status_code, 201)
         self.assertEqual(self._accion(self.director, 'conformidad').status_code, 200)
         self.assertEqual(self._accion(self.creador, 'cerrar').status_code, 200)
         self.assertEqual(list(self.t1.actuaciones.filter(
@@ -556,6 +625,7 @@ class AccesoTicketsTests(APITestCase):
         ).order_by('pk').values_list('ciclo', flat=True)), [1, 2])
 
     def test_reapertura_respeta_facultad_especifica_y_permisos_de_interfaz(self):
+        self.assertEqual(self._accion(self.sup2, 'actuaciones', tipo='RESPUESTA', texto='Reparado').status_code, 201)
         self.assertEqual(self._accion(self.admin, 'conformidad').status_code, 200)
         self.assertEqual(self._accion(self.admin, 'cerrar').status_code, 200)
         self.assertEqual(self._accion(self.creador, 'reabrir').status_code, 403)
@@ -565,14 +635,15 @@ class AccesoTicketsTests(APITestCase):
         self.director.save()
         self.assertEqual(self._accion(self.director, 'reabrir').status_code, 200)
 
-    def test_respuesta_empresa_no_revierte_conformidad_o_cierre(self):
+    def test_conformidad_y_cierre_bloquean_nuevas_actuaciones(self):
+        self.assertEqual(self._accion(self.sup2, 'actuaciones', tipo='RESPUESTA', texto='Reparado').status_code, 201)
         self.assertEqual(self._accion(self.admin, 'conformidad').status_code, 200)
         for estado in (EstadoTicket.SUBSANADO_CONFORME, EstadoTicket.CERRADO):
             with self.subTest(estado=estado):
                 if estado == EstadoTicket.CERRADO:
                     self.assertEqual(self._accion(self.admin, 'cerrar').status_code, 200)
-                respuesta = self._accion(self.sup2, 'actuaciones', tipo='RESPUESTA', texto='Otra respuesta')
-                self.assertEqual(respuesta.status_code, 400)
+                for usuario, tipo in ((self.sup2, 'RESPUESTA'), (self.sup2, 'COMENTARIO'), (self.creador, 'COMENTARIO')):
+                    respuesta = self._accion(usuario, 'actuaciones', tipo=tipo, texto='Nueva actuación')
+                    self.assertEqual(respuesta.status_code, 400)
                 self.t1.refresh_from_db()
                 self.assertEqual(self.t1.estado, estado)
-                self.assertEqual(self._accion(self.admin, 'actuaciones', tipo='COMENTARIO', texto='Nota').status_code, 201)

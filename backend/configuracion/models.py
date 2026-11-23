@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.core.validators import MinValueValidator
 from django.db import models
 
@@ -76,3 +77,27 @@ class ParametroSistema(models.Model):
 
     def __str__(self):
         return f"{self.clave} = {self.valor[:30]}"
+
+
+class RegistroConfiguracion(models.Model):
+    clave = models.CharField(max_length=80, db_index=True, verbose_name="Clave")
+    valor_anterior = models.TextField(blank=True, default="", verbose_name="Valor anterior")
+    valor_nuevo = models.TextField(blank=True, default="", verbose_name="Valor nuevo")
+    usuario = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="cambios_configuracion",
+        verbose_name="Usuario",
+    )
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True, verbose_name="Fecha del cambio")
+
+    class Meta:
+        db_table = "registros_configuracion"
+        verbose_name = "Registro de configuración"
+        verbose_name_plural = "Registros de configuración"
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.clave}: {self.valor_anterior} → {self.valor_nuevo}"

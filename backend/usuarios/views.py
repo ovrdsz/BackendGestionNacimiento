@@ -6,7 +6,8 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.tokens import RefreshToken
 
-from .models import Usuario
+from .acceso import es_administrador
+from .models import RolUsuario, Usuario
 from .serializers import LoginSerializer, UsuarioSerializer
 
 
@@ -85,6 +86,31 @@ class MeView(APIView):
         user_data = UsuarioSerializer(request.user).data
         user_data["rol"] = user_data.pop("rol_frontend", "MUNICIPAL")
         return Response(user_data)
+
+
+class InspectorListView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        tags=["Autenticación"],
+        summary="Listar inspectores municipales y sus áreas",
+        description="El administrador y el director obtienen todos los inspectores activos; el resto solo su propio registro.",
+    )
+    def get(self, request):
+        qs = Usuario.objects.filter(
+            rol=RolUsuario.USUARIO_MUNICIPAL, is_active=True,
+        ).prefetch_related('areas').order_by('nombre')
+        if not (es_administrador(request.user) or request.user.rol == RolUsuario.DIRECTOR):
+            qs = qs.filter(pk=request.user.pk)
+
+        return Response([
+            {
+                'id': usuario.id,
+                'nombre': usuario.nombre,
+                'areas': [area.nombre for area in usuario.areas_activas()],
+            }
+            for usuario in qs
+        ])
 
 
 class LogoutView(APIView):

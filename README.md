@@ -44,12 +44,19 @@ Con los contenedores en ejecución, ejecutar:
 docker compose exec web python manage.py poblar_datos_iniciales
 ```
 
-Este comando carga:
+Para entornos desechables se puede omitir la confirmación con `--noinput`.
+
+Este comando reinicia los datos de prueba: elimina tickets, borradores, empresas,
+contratos, órdenes, notificaciones, prioridades y parámetros actuales, y vuelve a crear:
 - Prioridades oficiales (Urgente, Muy Alta, Alta, Normal, Baja).
-- Áreas municipales de fiscalización.
+- Áreas municipales de fiscalización, conservando las asignadas a usuarios existentes.
 - Parámetros de sistema.
-- Empresas y contratos de prueba.
-- Cuentas de usuario de prueba (detalladas abajo).
+- Empresas, contratos y órdenes de compra de prueba.
+- 10 tickets con estados variados e historial en la bitácora.
+- Cuentas de usuario de prueba solo si no existen; las cuentas existentes conservan
+  sus contraseñas, roles y áreas.
+
+No lo ejecutes contra datos reales.
 
 ---
 
@@ -66,7 +73,7 @@ El backend y el frontend se comunican de forma nativa a través de la red Docker
 
 ## Cuentas y Credenciales de Prueba
 
-El comando `poblar_datos_iniciales` registra las siguientes credenciales para acceder desde el Frontend o el Django Admin:
+El comando `poblar_datos_iniciales` crea estas cuentas si no existen. Si ya existen, conserva sus credenciales actuales:
 
 | Rol | Correo / Usuario | Contraseña | Acceso / Propósito |
 | :--- | :--- | :--- | :--- |

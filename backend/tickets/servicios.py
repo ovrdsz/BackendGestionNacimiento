@@ -1,5 +1,6 @@
 import secrets
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
+from decimal import Decimal, InvalidOperation
 from typing import Optional, List
 from django.conf import settings
 from django.core.mail import send_mail
@@ -9,6 +10,7 @@ from django.utils import timezone
 from rest_framework.exceptions import ValidationError, PermissionDenied
 
 from configuracion.models import Prioridad, Area, DestinatarioNotificacion
+from configuracion.servicios import puede_modificar_fecha_observacion
 from contratos.models import Empresa, Supervisor, Contrato
 from usuarios.models import Usuario, RolUsuario
 from .models import (
@@ -25,7 +27,7 @@ from .models import (
 )
 from .acceso import (
     validar_area_creacion, validar_participacion, validar_generacion_enlace,
-    puede_recibir_notificacion,
+    validar_responsable_ticket, puede_editar_ticket, puede_recibir_notificacion,
     puede_gestionar_ticket, puede_reabrir_ticket,
 )
 
@@ -137,11 +139,11 @@ def validar_transicion_estado(
         if nuevo_estado not in [EstadoTicket.RESPONDIDO, estado_actual]:
             raise PermissionDenied(f"Un supervisor de empresa solo puede transicionar al estado {EstadoTicket.RESPONDIDO}.")
 
-    # 2. Conformidad
+    # 2. Conformidad: solo sobre una respuesta de empresa pendiente de revisión.
     if tipo_actuacion == TipoActuacion.CONFORMIDAD:
         if not puede_gestionar_ticket(usuario, ticket):
             raise PermissionDenied("El usuario no tiene la facultad requerida para otorgar conformidad técnica.")
-        if estado_actual not in [EstadoTicket.RESPONDIDO, EstadoTicket.ABIERTO, EstadoTicket.REQUIERE_NUEVA_SUBSANACION]:
+        if estado_actual != EstadoTicket.RESPONDIDO:
             raise ValidationError(f"No se puede otorgar conformidad a un ticket en estado {estado_actual}.")
 
     # 3. Cierre
@@ -171,6 +173,13 @@ def validar_transicion_estado(
         if estado_actual not in [EstadoTicket.RESPONDIDO, EstadoTicket.VENCIDO]:
             raise ValidationError(f"No se puede solicitar nueva subsanación si el ticket está en estado {estado_actual}.")
 
+    # 6. Comentarios y observaciones no revierten ni modifican estados; tras la
+    # conformidad o el cierre solo corresponde reabrir.
+    if tipo_actuacion in (TipoActuacion.COMENTARIO, TipoActuacion.OBSERVACION) and estado_actual in (
+        EstadoTicket.SUBSANADO_CONFORME, EstadoTicket.CERRADO,
+    ):
+        raise ValidationError('El ticket debe reabrirse antes de registrar nuevas actuaciones.')
+
 
 @transaction.atomic
 def crear_ticket_servicio(
@@ -181,6 +190,7 @@ def crear_ticket_servicio(
     descripcion: str,
     fecha_observacion: date,
     supervisor: Optional[Supervisor] = None,
+    responsable: Optional[Usuario] = None,
     contrato: Optional[Contrato] = None,
     es_borrador: bool = False,
     direccion: str = "",
@@ -199,6 +209,11 @@ def crear_ticket_servicio(
             'descripcion': f'La descripción no puede superar los {MAX_TEXTO_LARGO} caracteres.'
         })
     validar_area_creacion(creador, area)
+    if creador.rol == RolUsuario.USUARIO_MUNICIPAL:
+        responsable = creador
+    else:
+        validar_responsable_ticket(responsable, area)
+        responsable = responsable or creador
     if not es_borrador and not empresa.supervisores_activos.exists():
         raise ValidationError({'detail': Empresa.MENSAJE_SIN_SUPERVISORES})
     if supervisor and supervisor.empresa_id != empresa.pk:
@@ -219,6 +234,7 @@ def crear_ticket_servicio(
         contrato=contrato,
         prioridad=prioridad,
         creado_por=creador,
+        responsable=responsable,
         estado=EstadoTicket.ABIERTO,
         es_borrador=es_borrador,
         descripcion=descripcion,
@@ -239,6 +255,13 @@ def crear_ticket_servicio(
         usuario=creador,
         rol=RolParticipante.CREADOR,
     )
+
+    if responsable and responsable != creador:
+        TicketParticipante.objects.get_or_create(
+            ticket=ticket,
+            usuario=responsable,
+            defaults={'rol': RolParticipante.MUNICIPAL},
+        )
 
     # Registrar supervisor de empresa si tiene usuario
     if supervisor and supervisor.usuario and supervisor.usuario != creador:
@@ -282,6 +305,259 @@ def crear_ticket_servicio(
             actor=creador,
         )
 
+    return ticket
+
+
+def _parsear_fecha_observacion(valor) -> date:
+    if isinstance(valor, datetime):
+        return valor.date()
+    if isinstance(valor, date):
+        return valor
+    texto = str(valor or '').strip()
+    if not texto:
+        raise ValidationError({'fecha_observacion': 'Indica la fecha de la observación.'})
+    try:
+        return date.fromisoformat(texto[:10])
+    except ValueError:
+        raise ValidationError({'fecha_observacion': 'La fecha de la observación no es válida.'})
+
+
+def _texto_coordenadas(latitud, longitud) -> str:
+    if latitud is None and longitud is None:
+        return ''
+
+    def normalizar(valor):
+        if valor is None:
+            return ''
+        try:
+            return str(Decimal(valor).normalize())
+        except (InvalidOperation, TypeError, ValueError):
+            return str(valor)
+
+    return f'{normalizar(latitud)}, {normalizar(longitud)}'
+
+
+def _agregar_cambio(cambios, label, anterior, nuevo):
+    if str(anterior or '') != str(nuevo or ''):
+        cambios.append((label, str(anterior or 'Sin valor'), str(nuevo or 'Sin valor')))
+
+
+def _notificar_internos(
+    ticket, texto, usuarios, excluir_id=None, contrato=None, vincular_ticket=True,
+):
+    ids = {
+        usuario_id for usuario_id in usuarios
+        if usuario_id and usuario_id != excluir_id
+    }
+    if not ids:
+        return
+    Notificacion.objects.bulk_create([
+        Notificacion(
+            usuario_id=usuario_id,
+            ticket=ticket if vincular_ticket else None,
+            contrato=None if vincular_ticket else contrato,
+            tipo=TipoActuacion.EDICION,
+            texto=texto,
+        )
+        for usuario_id in ids
+    ])
+
+
+@transaction.atomic
+def editar_ticket_servicio(
+    ticket: Ticket,
+    usuario: Usuario,
+    empresa_rut: str,
+    contrato_codigo: str,
+    area_nombre: str,
+    prioridad_nombre: str,
+    fecha_observacion,
+    descripcion: str,
+    direccion: str,
+    sector: str = '',
+    referencia_ubicacion: str = '',
+    latitud=None,
+    longitud=None,
+    responsable: Optional[Usuario] = None,
+) -> Ticket:
+    ticket = Ticket.objects.select_for_update(of=('self',)).select_related(
+        'empresa', 'area', 'prioridad', 'contrato', 'creado_por', 'supervisor__usuario',
+    ).get(pk=ticket.pk)
+    if not puede_editar_ticket(usuario, ticket):
+        raise PermissionDenied('El plazo para editar este ticket venció o no tienes permiso para hacerlo.')
+
+    empresa_anterior = ticket.empresa
+    empresa = Empresa.objects.filter(rut__iexact=str(empresa_rut or '').strip()).first()
+    if not empresa:
+        rut_limpio = str(empresa_rut or '').replace('.', '').replace('-', '').strip()
+        if rut_limpio:
+            empresa = Empresa.objects.filter(rut__icontains=rut_limpio).first()
+    if not empresa or not empresa.activo:
+        raise ValidationError({'empresa_rut': 'Selecciona una empresa activa válida.'})
+
+    hoy = hoy_en_chile()
+    contrato = Contrato.objects.filter(
+        codigo__iexact=str(contrato_codigo or '').strip(),
+        empresa=empresa,
+        activo=True,
+        fecha_inicio__lte=hoy,
+        fecha_termino__gte=hoy,
+    ).first()
+    if not contrato:
+        raise ValidationError({'contrato': 'La empresa seleccionada no cuenta con el contrato vigente indicado.'})
+
+    if not empresa.supervisores_activos.exists():
+        raise ValidationError({'empresa_rut': Empresa.MENSAJE_SIN_SUPERVISORES})
+
+    area = Area.objects.filter(nombre__iexact=str(area_nombre or '').strip(), activo=True).first()
+    if not area:
+        raise ValidationError({'area': 'Selecciona un área municipal activa válida.'})
+    validar_area_creacion(usuario, area)
+
+    cambio_area = area.pk != ticket.area_id
+    if cambio_area:
+        if responsable is None:
+            raise ValidationError({
+                'responsable_id': 'Selecciona un inspector responsable para el área de destino.'
+            })
+        if responsable.rol != RolUsuario.USUARIO_MUNICIPAL:
+            raise ValidationError({
+                'responsable_id': 'El responsable debe ser un inspector municipal.'
+            })
+        validar_responsable_ticket(responsable, area)
+    elif responsable is not None and responsable.pk != ticket.responsable_id:
+        raise ValidationError({
+            'responsable_id': 'Solo puedes cambiar al responsable cuando cambias el área del ticket.'
+        })
+
+    prioridad = Prioridad.objects.filter(
+        nombre__iexact=str(prioridad_nombre or '').strip(),
+        activo=True,
+    ).first()
+    if not prioridad:
+        prioridad = Prioridad.objects.filter(
+            nombre__iexact=str(prioridad_nombre or '').replace('_', ' ').strip(),
+            activo=True,
+        ).first()
+    if not prioridad:
+        raise ValidationError({'prioridad': 'Selecciona una prioridad activa válida.'})
+
+    fecha = _parsear_fecha_observacion(fecha_observacion)
+    if fecha != ticket.fecha_observacion and not puede_modificar_fecha_observacion(usuario):
+        raise ValidationError({'fecha_observacion': 'No tienes permiso para modificar la fecha de observación.'})
+
+    descripcion = str(descripcion or '').strip()
+    if not descripcion:
+        raise ValidationError({'descripcion': 'Describe la observación detectada.'})
+    plazo = prioridad.dias_habiles
+    vencimiento = calcular_fecha_vencimiento(fecha, plazo)
+    direccion = str(direccion or '').strip()
+    sector = str(sector or '').strip()
+    referencia_ubicacion = str(referencia_ubicacion or '').strip()
+
+    cambios = []
+    if cambio_area:
+        _agregar_cambio(
+            cambios, 'Responsable municipal',
+            ticket.responsable.nombre if ticket.responsable else '',
+            responsable.nombre,
+        )
+    _agregar_cambio(
+        cambios, 'Empresa',
+        f'{empresa_anterior.nombre} ({empresa_anterior.rut})',
+        f'{empresa.nombre} ({empresa.rut})',
+    )
+    _agregar_cambio(cambios, 'Contrato', ticket.contrato.codigo if ticket.contrato else '', contrato.codigo)
+    _agregar_cambio(cambios, 'Área responsable', ticket.area.nombre, area.nombre)
+    _agregar_cambio(cambios, 'Prioridad', ticket.prioridad.nombre, prioridad.nombre)
+    _agregar_cambio(cambios, 'Fecha de observación', ticket.fecha_observacion, fecha)
+    _agregar_cambio(cambios, 'Descripción', ticket.descripcion, descripcion)
+    _agregar_cambio(cambios, 'Dirección', ticket.direccion, direccion)
+    _agregar_cambio(cambios, 'Sector', ticket.sector, sector)
+    _agregar_cambio(cambios, 'Referencia de ubicación', ticket.referencia_ubicacion, referencia_ubicacion)
+    _agregar_cambio(
+        cambios, 'Coordenadas',
+        _texto_coordenadas(ticket.latitud, ticket.longitud),
+        _texto_coordenadas(latitud, longitud),
+    )
+    _agregar_cambio(cambios, 'Plazo (días hábiles)', ticket.plazo_dias_habiles, plazo)
+    _agregar_cambio(cambios, 'Fecha de vencimiento', ticket.fecha_vencimiento, vencimiento)
+    if not cambios:
+        return ticket
+
+    cambio_empresa = empresa.pk != empresa_anterior.pk
+    if cambio_empresa:
+        contrato_anterior = (
+            ticket.contrato
+            if ticket.contrato and ticket.contrato.empresa_id == empresa_anterior.pk
+            else Contrato.objects.filter(empresa=empresa_anterior).first()
+        )
+        if contrato_anterior:
+            # Se enlaza al contrato anterior: el equipo saliente ya no puede abrir el ticket.
+            _notificar_internos(
+                ticket,
+                f'El ticket {ticket.codigo} fue reasignado a {empresa.nombre} y ya no está asociado a tu empresa.',
+                list(empresa_anterior.supervisores_activos.values_list('usuario_id', flat=True)),
+                excluir_id=usuario.pk,
+                contrato=contrato_anterior,
+                vincular_ticket=False,
+            )
+
+    ticket.empresa = empresa
+    ticket.contrato = contrato
+    ticket.area = area
+    if cambio_area:
+        ticket.responsable = responsable
+        if responsable != usuario:
+            TicketParticipante.objects.get_or_create(
+                ticket=ticket,
+                usuario=responsable,
+                defaults={'rol': RolParticipante.MUNICIPAL},
+            )
+    ticket.prioridad = prioridad
+    ticket.fecha_observacion = fecha
+    ticket.descripcion = descripcion
+    ticket.direccion = str(direccion or '').strip()
+    ticket.sector = str(sector or '').strip()
+    ticket.referencia_ubicacion = str(referencia_ubicacion or '').strip()
+    ticket.latitud = latitud
+    ticket.longitud = longitud
+    ticket.plazo_dias_habiles = plazo
+    ticket.fecha_vencimiento = vencimiento
+    if cambio_empresa:
+        ticket.supervisor = None
+    ticket.save()
+
+    detalle = '\n'.join(f'- {label}: {anterior} → {nuevo}' for label, anterior, nuevo in cambios)
+    ultimo_ciclo = (
+        TicketActuacion.objects.filter(ticket=ticket)
+        .order_by('-ciclo')
+        .values_list('ciclo', flat=True)
+        .first()
+    ) or 1
+    TicketActuacion.objects.create(
+        ticket=ticket,
+        usuario=usuario,
+        tipo=TipoActuacion.EDICION,
+        ciclo=ultimo_ciclo,
+        contenido=f'Se editó el ticket:\n{detalle}',
+        estado_anterior=ticket.estado,
+        estado_nuevo=ticket.estado,
+    )
+
+    destinatarios = set(
+        ticket.empresa.supervisores_activos.values_list('usuario_id', flat=True)
+    )
+    if ticket.supervisor and ticket.supervisor.usuario_id:
+        destinatarios.add(ticket.supervisor.usuario_id)
+    if ticket.responsable_id:
+        destinatarios.add(ticket.responsable_id)
+    _notificar_internos(
+        ticket,
+        f'El ticket {ticket.codigo} fue editado por {usuario.nombre}:\n{detalle}',
+        destinatarios,
+        excluir_id=usuario.pk,
+    )
     return ticket
 
 
@@ -463,6 +739,8 @@ def notificar_evento_servicio(
     )
     if ticket.creado_por_id:
         destinatarios_ids.add(ticket.creado_por_id)
+    if ticket.responsable_id:
+        destinatarios_ids.add(ticket.responsable_id)
     destinatarios_ids.update(ticket.empresa.supervisores_activos.values_list('usuario_id', flat=True))
 
     if actor:

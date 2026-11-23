@@ -1,6 +1,12 @@
 from django.contrib import admin
 
-from .models import Area, ParametroSistema, Prioridad, DestinatarioNotificacion
+from .models import (
+    Area,
+    ParametroSistema,
+    Prioridad,
+    DestinatarioNotificacion,
+    RegistroConfiguracion,
+)
 
 
 @admin.register(Area)
@@ -28,3 +34,11 @@ class DestinatarioNotificacionAdmin(admin.ModelAdmin):
 class ParametroSistemaAdmin(admin.ModelAdmin):
     list_display = ('clave', 'valor', 'descripcion', 'updated_at')
     search_fields = ('clave', 'descripcion')
+
+
+@admin.register(RegistroConfiguracion)
+class RegistroConfiguracionAdmin(admin.ModelAdmin):
+    list_display = ('clave', 'valor_anterior', 'valor_nuevo', 'usuario', 'created_at')
+    list_filter = ('clave', 'created_at')
+    search_fields = ('clave', 'valor_anterior', 'valor_nuevo')
+    readonly_fields = ('clave', 'valor_anterior', 'valor_nuevo', 'usuario', 'created_at')

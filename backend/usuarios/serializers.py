@@ -22,6 +22,7 @@ class UsuarioSerializer(serializers.ModelSerializer):
     empresa = serializers.SerializerMethodField()
     area_id = serializers.IntegerField(read_only=True, allow_null=True)
     area = AreaResumenSerializer(read_only=True, allow_null=True)
+    areas = AreaResumenSerializer(many=True, read_only=True)
 
     class Meta:
         model = Usuario
@@ -38,6 +39,7 @@ class UsuarioSerializer(serializers.ModelSerializer):
             'empresa',
             'area_id',
             'area',
+            'areas',
             'is_active',
         ]
 

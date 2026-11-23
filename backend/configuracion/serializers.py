@@ -3,7 +3,7 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
 from rest_framework.validators import UniqueValidator
 from contratos.models import Empresa, Supervisor
-from usuarios.models import RolUsuario, Usuario, validar_area_usuario
+from usuarios.models import RolUsuario, Usuario, validar_areas_usuario
 from usuarios.serializers import AreaResumenSerializer
 from .models import Area, Prioridad, ParametroSistema, DestinatarioNotificacion
 
@@ -13,6 +13,10 @@ class ConfiguracionSistemaSerializer(serializers.Serializer):
     dias_anticipacion_contrato = serializers.IntegerField(min_value=1, max_value=365, required=False)
     repetir_avisos_contrato = serializers.BooleanField(required=False)
     frecuencia_avisos_contrato_dias = serializers.IntegerField(min_value=1, max_value=365, required=False)
+    dias_anticipacion_ticket = serializers.IntegerField(min_value=1, max_value=365, required=False)
+    repetir_avisos_ticket = serializers.BooleanField(required=False)
+    frecuencia_avisos_ticket_dias = serializers.IntegerField(min_value=1, max_value=365, required=False)
+    minutos_edicion_ticket = serializers.IntegerField(min_value=1, max_value=30, required=False)
 
     def validate(self, attrs):
         if not attrs:
@@ -75,7 +79,14 @@ class AdminUsuarioSerializer(serializers.ModelSerializer):
         required=False,
         allow_null=True,
     )
+    areas_ids = serializers.PrimaryKeyRelatedField(
+        source='areas',
+        queryset=Area.objects.filter(activo=True),
+        many=True,
+        required=False,
+    )
     area = AreaResumenSerializer(read_only=True, allow_null=True)
+    areas = AreaResumenSerializer(many=True, read_only=True)
     password = serializers.CharField(
         write_only=True, required=False, min_length=8, max_length=128
     )
@@ -96,7 +107,7 @@ class AdminUsuarioSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'nombre', 'correo', 'rut', 'rol', 'cargo', 'empresa',
             'empresa_rut', 'is_active', 'password',
-            'area_id', 'area',
+            'area_id', 'areas_ids', 'area', 'areas',
         ]
 
     def validate(self, attrs):
@@ -141,12 +152,30 @@ class AdminUsuarioSerializer(serializers.ModelSerializer):
                 })
             attrs['rol'] = rol
 
-        area = attrs.get('area', self.instance.area if self.instance else None)
-        try:
-            validar_area_usuario(attrs['rol'], area)
-        except DjangoValidationError as error:
-            raise serializers.ValidationError({'area_id': error.message_dict['area']})
+        rut = attrs.get('rut', self.instance.rut if self.instance else None)
+        if attrs['rol'] != RolUsuario.SUPERVISOR_EMPRESA and not str(rut or '').strip():
+            raise serializers.ValidationError({
+                'rut': 'El RUT es obligatorio para usuarios municipales.'
+            })
 
+        areas = attrs.get('areas')
+        if areas is None:
+            if 'area' in attrs:
+                areas = [attrs['area']] if attrs['area'] else []
+            elif self.instance:
+                areas = list(self.instance.areas.all())
+                if self.instance.area_id and self.instance.area not in areas:
+                    areas.append(self.instance.area)
+            else:
+                areas = []
+        try:
+            validar_areas_usuario(attrs['rol'], areas)
+        except DjangoValidationError as error:
+            mensaje = error.message_dict['area']
+            raise serializers.ValidationError({'area_id': mensaje, 'areas_ids': mensaje})
+
+        attrs['areas'] = areas
+        attrs['area'] = areas[0] if areas else None
         attrs.pop('cargo', None)
         attrs.pop('empresa_rut', None)
         if self.instance is None and not attrs.get('password'):
@@ -158,8 +187,10 @@ class AdminUsuarioSerializer(serializers.ModelSerializer):
     @transaction.atomic
     def create(self, validated_data):
         empresa = validated_data.pop('empresa_admin', None)
+        areas = validated_data.pop('areas', [])
         password = validated_data.pop('password')
         usuario = Usuario.objects.create_user(password=password, **validated_data)
+        usuario.areas.set(areas)
         if empresa:
             Supervisor.objects.create(usuario=usuario, empresa=empresa)
         return usuario
@@ -167,12 +198,15 @@ class AdminUsuarioSerializer(serializers.ModelSerializer):
     @transaction.atomic
     def update(self, instance, validated_data):
         empresa = validated_data.pop('empresa_admin', None)
+        areas = validated_data.pop('areas', None)
         password = validated_data.pop('password', None)
         for campo, valor in validated_data.items():
             setattr(instance, campo, valor)
         if password:
             instance.set_password(password)
         instance.save()
+        if areas is not None:
+            instance.areas.set(areas)
         if instance.rol == RolUsuario.SUPERVISOR_EMPRESA and empresa:
             perfil, _ = Supervisor.objects.update_or_create(
                 usuario=instance,

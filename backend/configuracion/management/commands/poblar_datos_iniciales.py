@@ -1,11 +1,17 @@
-from django.core.management.base import BaseCommand
-from django.utils import timezone
+import shutil
 from datetime import timedelta
+from pathlib import Path
+
+from django.conf import settings
+from django.core.management.base import BaseCommand
+from django.db import transaction
+from django.utils import timezone
 
 from usuarios.models import RolUsuario, Usuario
 from configuracion.models import Area, Prioridad, ParametroSistema
 from contratos.models import Empresa, Contrato, OrdenCompra, Supervisor, EstadoOrdenCompra
 from tickets.models import (
+    BorradorTicket,
     Ticket,
     TicketActuacion,
     TicketParticipante,
@@ -17,12 +23,72 @@ from tickets.servicios import calcular_fecha_vencimiento
 
 
 class Command(BaseCommand):
-    help = "Puebla la base de datos con los catálogos y datos iniciales de la Municipalidad de Nacimiento"
+    help = "Reinicia los datos de prueba y deja 10 tickets con estados variados, conservando los usuarios existentes"
+
+    def add_arguments(self, parser):
+        parser.add_argument(
+            "--noinput",
+            action="store_true",
+            help="No solicitar confirmación antes de borrar los datos actuales.",
+        )
 
     def handle(self, *args, **options):
-        self.stdout.write(self.style.NOTICE("Iniciando carga de datos iniciales..."))
+        if not options["noinput"]:
+            respuesta = input(
+                "Esto borrará tickets, borradores, empresas, contratos y notificaciones "
+                "actuales, pero conservará los usuarios. ¿Continuar? [s/N]: "
+            )
+            if respuesta.lower() not in ("s", "si", "sí"):
+                self.stdout.write(self.style.WARNING("Operación cancelada."))
+                return
 
-        # 1. Prioridades según Informe de Requerimientos
+        self.stdout.write(self.style.NOTICE("Iniciando recarga de datos de prueba..."))
+
+        with transaction.atomic():
+            self._limpiar_datos()
+            prioridades = self._crear_prioridades()
+            areas = self._crear_areas()
+            self._crear_parametros()
+
+            usuarios = self._preparar_usuarios(areas)
+            empresas, supervisores, contratos = self._crear_contratos(
+                areas, usuarios["supervisores"]
+            )
+            self._crear_tickets(
+                hoy=timezone.localdate(),
+                prioridades=prioridades,
+                areas=areas,
+                usuarios=usuarios,
+                empresas=empresas,
+                supervisores=supervisores,
+                contratos=contratos,
+            )
+
+        self._limpiar_media()
+        self.stdout.write(self.style.SUCCESS("Datos de prueba cargados: 10 tickets y usuarios conservados."))
+
+    def _limpiar_datos(self):
+        self.stdout.write("  - Eliminando tickets y borradores actuales...")
+        Ticket.objects.all().delete()
+        BorradorTicket.objects.all().delete()
+
+        self.stdout.write("  - Eliminando contratos, empresas y supervisores...")
+        OrdenCompra.objects.all().delete()
+        Contrato.objects.all().delete()
+        Supervisor.objects.all().delete()
+        Empresa.objects.all().delete()
+
+        self.stdout.write("  - Restableciendo catálogos y parámetros...")
+        ParametroSistema.objects.all().delete()
+        Prioridad.objects.all().delete()
+        areas_en_uso = set(
+            Usuario.objects.exclude(area_id__isnull=True).values_list("area_id", flat=True)
+        ) | set(
+            Usuario.areas.through.objects.values_list("area_id", flat=True)
+        )
+        Area.objects.exclude(pk__in=areas_en_uso).delete()
+
+    def _crear_prioridades(self):
         prioridades_data = [
             {"nombre": "Urgente", "dias_habiles": 1, "orden": 1},
             {"nombre": "Muy alta", "dias_habiles": 2, "orden": 2},
@@ -30,16 +96,14 @@ class Command(BaseCommand):
             {"nombre": "Normal", "dias_habiles": 5, "orden": 4},
             {"nombre": "Baja", "dias_habiles": 10, "orden": 5},
         ]
-        prioridades_dict = {}
-        for p in prioridades_data:
-            obj, _ = Prioridad.objects.update_or_create(
-                nombre=p["nombre"],
-                defaults={"dias_habiles": p["dias_habiles"], "orden": p["orden"], "activo": True},
-            )
-            prioridades_dict[obj.nombre] = obj
+        prioridades = {}
+        for prioridad in prioridades_data:
+            obj = Prioridad.objects.create(**prioridad, activo=True)
+            prioridades[obj.nombre] = obj
             self.stdout.write(f"  - Prioridad '{obj.nombre}' lista.")
+        return prioridades
 
-        # 2. Áreas Municipales
+    def _crear_areas(self):
         areas_data = [
             {"nombre": "Obras Municipales", "descripcion": "Dirección de Obras y Construcción Urbana"},
             {"nombre": "SECPLAN", "descripcion": "Secretaría Comunal de Planificación"},
@@ -48,150 +112,176 @@ class Command(BaseCommand):
             {"nombre": "Tránsito", "descripcion": "Señalética y vialidad comunal"},
             {"nombre": "Finanzas", "descripcion": "Dirección de Administración y Finanzas"},
         ]
-        areas_dict = {}
-        for a in areas_data:
+        areas = {}
+        for area in areas_data:
             obj, _ = Area.objects.update_or_create(
-                nombre=a["nombre"],
-                defaults={"descripcion": a["descripcion"], "activo": True},
+                nombre=area["nombre"],
+                defaults={"descripcion": area["descripcion"], "activo": True},
             )
-            areas_dict[obj.nombre] = obj
+            areas[obj.nombre] = obj
             self.stdout.write(f"  - Área '{obj.nombre}' lista.")
+        return areas
 
-        # 3. Parámetros del Sistema
-        ParametroSistema.objects.update_or_create(
-            clave="FRECUENCIA_RECORDATORIO_DIAS",
-            defaults={"valor": "1", "descripcion": "Días de frecuencia para emitir recordatorios de tickets vencidos"},
+    def _crear_parametros(self):
+        parametros = [
+            ("FRECUENCIA_RECORDATORIO_DIAS", "1", "Días entre avisos repetidos de vencimiento de tickets"),
+            ("DIAS_ANTICIPACION_TICKET", "2", "Días hábiles de anticipación para avisar el vencimiento de tickets"),
+            ("REPETIR_AVISOS_TICKET", "True", "Repite los avisos de vencimiento de tickets"),
+            ("HORA_CORTE_DIAS_HABILES", "17:30", "Hora oficial de corte para cómputo de días hábiles"),
+            ("DIAS_ANTICIPACION_CONTRATO", "30", "Días de anticipación para avisar el vencimiento de contratos"),
+            ("REPETIR_AVISOS_CONTRATO", "False", "Repite los avisos de vencimiento de contratos"),
+            ("FRECUENCIA_AVISOS_CONTRATO_DIAS", "5", "Días entre avisos repetidos de vencimiento de contratos"),
+            ("MINUTOS_EDICION_TICKET", "30", "Minutos que el creador puede editar un ticket (1 a 30)"),
+        ]
+        for clave, valor, descripcion in parametros:
+            ParametroSistema.objects.create(clave=clave, valor=valor, descripcion=descripcion)
+
+    def _usuario_existente(self, email):
+        return Usuario.objects.filter(email__iexact=email).first()
+
+    def _crear_usuario_si_falta(self, email, password, **defaults):
+        usuario = self._usuario_existente(email)
+        if usuario:
+            return usuario
+        return Usuario.objects.create_user(email=email, password=password, **defaults)
+
+    def _preparar_usuarios(self, areas):
+        admin = self._crear_usuario_si_falta(
+            "admin@nacimiento.cl",
+            "admin1234",
+            nombre="Administrador General",
+            rut="11111111-1",
+            rol=RolUsuario.ADMINISTRADOR,
+            puede_dar_conformidad=True,
+            puede_reabrir=True,
+            is_staff=True,
+            is_superuser=True,
         )
-        ParametroSistema.objects.update_or_create(
-            clave="HORA_CORTE_DIAS_HABILES",
-            defaults={"valor": "17:30", "descripcion": "Hora oficial de corte para cómputo de días hábiles"},
+        director = self._crear_usuario_si_falta(
+            "director.obras@nacimiento.cl",
+            "director1234",
+            nombre="Director Obras",
+            rut="22222222-2",
+            rol=RolUsuario.DIRECTOR,
+            puede_dar_conformidad=True,
+            puede_reabrir=True,
+            is_staff=True,
+            area=areas["Obras Municipales"],
         )
-        ParametroSistema.objects.update_or_create(
-            clave="DIAS_ANTICIPACION_CONTRATO",
-            defaults={"valor": "30", "descripcion": "Días de anticipación para avisar el vencimiento de contratos"},
+        carolina = self._crear_usuario_si_falta(
+            "carolina.vega@nacimiento.cl",
+            "carolina1234",
+            nombre="Carolina Vega",
+            rut="12.345.678-9",
+            rol=RolUsuario.USUARIO_MUNICIPAL,
+            puede_dar_conformidad=True,
+            puede_reabrir=False,
+            is_staff=True,
+            area=areas["Obras Municipales"],
         )
-        ParametroSistema.objects.update_or_create(
-            clave="REPETIR_AVISOS_CONTRATO",
-            defaults={"valor": "False", "descripcion": "Repite los avisos de vencimiento de contratos"},
-        )
-        ParametroSistema.objects.update_or_create(
-            clave="FRECUENCIA_AVISOS_CONTRATO_DIAS",
-            defaults={"valor": "5", "descripcion": "Días entre avisos repetidos de vencimiento de contratos"},
+        jorge = self._crear_usuario_si_falta(
+            "jorge.paredes@nacimiento.cl",
+            "jorge1234",
+            nombre="Jorge Paredes",
+            rut="13.456.789-0",
+            rol=RolUsuario.USUARIO_MUNICIPAL,
+            puede_dar_conformidad=False,
+            puede_reabrir=False,
+            is_staff=True,
+            area=areas["Obras Municipales"],
         )
 
-        # 5. Usuarios del sistema
-        admin_user, _ = Usuario.objects.get_or_create(
-            email="admin@nacimiento.cl",
-            defaults={
-                "nombre": "Administrador General",
-                "rut": "11111111-1",
-                "rol": RolUsuario.ADMINISTRADOR,
-                "puede_dar_conformidad": True,
-                "puede_reabrir": True,
-                "is_staff": True,
-                "is_superuser": True,
+        municipales = (carolina, jorge, director, admin)
+        creador = next(
+            (u for u in municipales if u.is_active and u.rol != RolUsuario.SUPERVISOR_EMPRESA),
+            None,
+        )
+        if creador is None:
+            creador = Usuario.objects.filter(
+                is_active=True,
+                rol__in=(RolUsuario.ADMINISTRADOR, RolUsuario.DIRECTOR, RolUsuario.USUARIO_MUNICIPAL),
+            ).order_by("pk").first()
+        if creador is None:
+            creador = Usuario.objects.create_user(
+                email="demo.municipal@nacimiento.cl",
+                password="demo1234",
+                nombre="Usuario Municipal Demo",
+                rol=RolUsuario.USUARIO_MUNICIPAL,
+                area=areas["Obras Municipales"],
+            )
+
+        cerrador = next(u for u in (admin, director, creador) if u.is_active)
+        return {
+            "admin": admin,
+            "director": director,
+            "creador": creador,
+            "cerrador": cerrador,
+            "supervisores": {
+                "76.123.456-7": self._preparar_supervisor(
+                    "patricia.munoz@losandes.cl",
+                    "Patricia Muñoz",
+                    "76.123.456-7",
+                ),
+                "78.456.789-0": self._preparar_supervisor(
+                    "carlos.herrera@pavimentosurbanos.cl",
+                    "Carlos Herrera",
+                    "78.456.789-0",
+                ),
+                "77.890.123-4": self._preparar_supervisor(
+                    "andrea.rojas@verdesur.cl",
+                    "Andrea Rojas",
+                    "77.890.123-4",
+                ),
+                "79.567.890-1": self._preparar_supervisor(
+                    "felipe.contreras@mvcentro.cl",
+                    "Felipe Contreras",
+                    "79.567.890-1",
+                ),
             },
-        )
-        admin_user.set_password("admin1234")
-        admin_user.save()
+        }
 
-        director_user, _ = Usuario.objects.get_or_create(
-            email="director.obras@nacimiento.cl",
-            defaults={
-                "nombre": "Director Obras",
-                "rut": "22222222-2",
-                "rol": RolUsuario.DIRECTOR,
-                "puede_dar_conformidad": True,
-                "puede_reabrir": True,
-                "is_staff": True,
-            },
-        )
-        director_user.set_password("director1234")
-        if director_user.area_id is None:
-            director_user.area = areas_dict["Obras Municipales"]
-        director_user.save()
+    def _preparar_supervisor(self, email, nombre, empresas_rut):
+        usuario = self._usuario_existente(email)
+        if usuario is None or usuario.rol != RolUsuario.SUPERVISOR_EMPRESA or not usuario.is_active:
+            email_respaldo = f"demo.supervisor.{empresas_rut.replace('.', '').replace('-', '')}@nacimiento.cl"
+            usuario = self._crear_usuario_si_falta(
+                email_respaldo,
+                "supervisor1234",
+                nombre=nombre,
+                rut=None,
+                rol=RolUsuario.SUPERVISOR_EMPRESA,
+                puede_dar_conformidad=False,
+                puede_reabrir=False,
+            )
+        return usuario
 
-        carolina_user, _ = Usuario.objects.get_or_create(
-            email="carolina.vega@nacimiento.cl",
-            defaults={
-                "nombre": "Carolina Vega",
-                "rut": "12.345.678-9",
-                "rol": RolUsuario.USUARIO_MUNICIPAL,
-                "puede_dar_conformidad": True,
-                "puede_reabrir": False,
-                "is_staff": True,
-            },
-        )
-        carolina_user.set_password("carolina1234")
-        if carolina_user.area_id is None:
-            carolina_user.area = areas_dict["Obras Municipales"]
-        carolina_user.save()
-
-        jorge_user, _ = Usuario.objects.get_or_create(
-            email="jorge.paredes@nacimiento.cl",
-            defaults={
-                "nombre": "Jorge Paredes",
-                "rut": "13.456.789-0",
-                "rol": RolUsuario.USUARIO_MUNICIPAL,
-                "puede_dar_conformidad": False,
-                "puede_reabrir": False,
-                "is_staff": True,
-            },
-        )
-        jorge_user.set_password("jorge1234")
-        if jorge_user.area_id is None:
-            jorge_user.area = areas_dict["Obras Municipales"]
-        jorge_user.save()
-
-        # 6. Empresas contratistas
+    def _crear_contratos(self, areas, usuarios_supervisores):
         empresas_info = [
             ("76.123.456-7", "Constructora Los Andes SpA", "contacto@losandes.cl"),
             ("77.890.123-4", "Servicios Integrales Verde Sur SpA", "contacto@verdesur.cl"),
             ("78.456.789-0", "Pavimentos Urbanos Ltda.", "contacto@pavimentosurbanos.cl"),
             ("79.567.890-1", "Mantención Vial del Centro Ltda.", "contacto@mvcentro.cl"),
         ]
-        empresas_dict = {}
-        for rut_e, nombre_e, email_e in empresas_info:
-            emp, _ = Empresa.objects.update_or_create(
-                rut=rut_e,
-                defaults={"nombre": nombre_e, "email_contacto": email_e, "activo": True},
+        empresas = {}
+        for rut, nombre, email in empresas_info:
+            empresas[rut] = Empresa.objects.create(
+                rut=rut,
+                nombre=nombre,
+                email_contacto=email,
+                activo=True,
             )
-            empresas_dict[rut_e] = emp
 
-        # 7. Supervisores de contratistas
-        supervisores_info = [
-            ("patricia.munoz@losandes.cl", "Patricia Muñoz", "9.876.543-2", "76.123.456-7"),
-            ("carlos.herrera@pavimentosurbanos.cl", "Carlos Herrera", "9.123.456-7", "78.456.789-0"),
-            ("andrea.rojas@verdesur.cl", "Andrea Rojas", "8.987.654-3", "77.890.123-4"),
-            ("felipe.contreras@mvcentro.cl", "Felipe Contreras", "8.456.789-1", "79.567.890-1"),
-        ]
-        supervisores_dict = {}
-        for mail_s, nom_s, rut_s, emp_rut in supervisores_info:
-            u_sup, _ = Usuario.objects.get_or_create(
-                email=mail_s,
-                defaults={
-                    "nombre": nom_s,
-                    "rut": rut_s,
-                    "rol": RolUsuario.SUPERVISOR_EMPRESA,
-                    "puede_dar_conformidad": False,
-                    "puede_reabrir": False,
-                },
+        supervisores = {
+            rut: Supervisor.objects.create(
+                usuario=usuario,
+                empresa=empresas[rut],
+                area=areas["Obras Municipales"],
+                telefono="+56911223344",
+                activo=True,
             )
-            u_sup.set_password("supervisor1234")
-            u_sup.save()
+            for rut, usuario in usuarios_supervisores.items()
+        }
 
-            sup_obj, _ = Supervisor.objects.update_or_create(
-                usuario=u_sup,
-                defaults={
-                    "empresa": empresas_dict[emp_rut],
-                    "area": areas_dict["Obras Municipales"],
-                    "telefono": "+56911223344",
-                    "activo": True,
-                },
-            )
-            supervisores_dict[rut_s] = sup_obj
-
-        # 8. Contratos y Órdenes de Compra
         hoy = timezone.localdate()
         contratos_data = [
             ("CT-2024-018", "Mantención de Vías Urbanas y Veredas", "76.123.456-7", 5),
@@ -199,214 +289,331 @@ class Command(BaseCommand):
             ("CT-2025-031", "Conservación de Áreas Verdes y Ornato", "77.890.123-4", 5),
             ("CT-2026-001", "Demarcación y Señalética Comunal", "79.567.890-1", 2),
         ]
-        contratos_dict = {}
-        for c_cod, c_nom, c_emprut, c_dias in contratos_data:
-            c_obj, _ = Contrato.objects.update_or_create(
-                codigo=c_cod,
-                defaults={
-                    "nombre": c_nom,
-                    "empresa": empresas_dict[c_emprut],
-                    "fecha_inicio": hoy - timedelta(days=180),
-                    "fecha_termino": hoy + timedelta(days=180),
-                    "dias_respuesta_ticket": c_dias,
-                    "activo": True,
-                },
+        contratos = {}
+        for codigo, nombre, empresa_rut, dias in contratos_data:
+            contrato = Contrato.objects.create(
+                codigo=codigo,
+                nombre=nombre,
+                empresa=empresas[empresa_rut],
+                fecha_inicio=hoy - timedelta(days=180),
+                fecha_termino=hoy + timedelta(days=180),
+                dias_respuesta_ticket=dias,
+                activo=True,
             )
-            contratos_dict[c_cod] = c_obj
-
-            # Orden de compra asociada
-            OrdenCompra.objects.update_or_create(
-                contrato=c_obj,
-                codigo=f"OC-{c_cod[3:]}-01",
-                defaults={
-                    "monto": 18500000,
-                    "fecha": hoy - timedelta(days=90),
-                    "estado": EstadoOrdenCompra.EMITIDA,
-                },
+            OrdenCompra.objects.create(
+                contrato=contrato,
+                codigo=f"OC-{codigo[3:]}-01",
+                monto=18500000,
+                fecha=hoy - timedelta(days=90),
+                estado=EstadoOrdenCompra.EMITIDA,
             )
+            contratos[codigo] = contrato
+        return empresas, supervisores, contratos
 
-        # 9. Tickets de demostración
+    def _crear_tickets(self, hoy, prioridades, areas, usuarios, empresas, supervisores, contratos):
         demo_tickets = [
             {
-                "codigo": "FIS-2026-0001",
                 "numero": 1,
-                "empresa": empresas_dict["76.123.456-7"],
-                "area": areas_dict["Obras Municipales"],
-                "supervisor": supervisores_dict["9.876.543-2"],
-                "contrato": contratos_dict["CT-2024-018"],
-                "prioridad": prioridades_dict["Normal"],
+                "empresa": "76.123.456-7",
+                "area": "Obras Municipales",
+                "contrato": "CT-2024-018",
+                "prioridad": "Normal",
                 "estado": EstadoTicket.ABIERTO,
                 "descripcion": "Grieta de 3 metros en pavimento recién hormigonado en calle Los Copihues.",
-                "dias_atras": 2,
+                "dias_atras": 1,
                 "sector": "Sector Estación",
                 "direccion": "Calle Los Copihues 450",
             },
             {
-                "codigo": "FIS-2026-0002",
                 "numero": 2,
-                "empresa": empresas_dict["78.456.789-0"],
-                "area": areas_dict["Obras Municipales"],
-                "supervisor": supervisores_dict["9.123.456-7"],
-                "contrato": contratos_dict["CT-2025-027"],
-                "prioridad": prioridades_dict["Urgente"],
+                "empresa": "77.890.123-4",
+                "area": "Aseo y Ornato",
+                "contrato": "CT-2025-031",
+                "prioridad": "Alta",
+                "estado": EstadoTicket.ABIERTO,
+                "descripcion": "Acumulación de escombros de podas bloqueando la vereda oriente de la Plaza de Armas.",
+                "dias_atras": 0,
+                "sector": "Plaza de Armas",
+                "direccion": "Esquina Caupolicán con San Martín",
+                "comentario": "Se solicita a la empresa informar la fecha estimada de retiro.",
+            },
+            {
+                "numero": 3,
+                "empresa": "78.456.789-0",
+                "area": "Obras Municipales",
+                "contrato": "CT-2025-027",
+                "prioridad": "Normal",
                 "estado": EstadoTicket.RESPONDIDO,
                 "descripcion": "Falta señalización y barreras de contención en excavación profunda.",
-                "dias_atras": 4,
+                "dias_atras": 2,
                 "sector": "Centro",
                 "direccion": "Av. Julio Hemmelmann 120",
                 "respuesta": "Se instalaron 6 balizas destellantes y vallas metálicas reglamentarias según registro adjunto.",
             },
             {
-                "codigo": "FIS-2026-0003",
-                "numero": 3,
-                "empresa": empresas_dict["77.890.123-4"],
-                "area": areas_dict["Aseo y Ornato"],
-                "supervisor": supervisores_dict["8.987.654-3"],
-                "contrato": contratos_dict["CT-2025-031"],
-                "prioridad": prioridades_dict["Alta"],
-                "estado": EstadoTicket.SUBSANADO_CONFORME,
-                "descripcion": "Acumulación de escombros de podas bloqueando vereda oriente de Plaza de Armas.",
-                "dias_atras": 7,
-                "sector": "Plaza de Armas",
-                "direccion": "Esquina Caupolicán con San Martín",
-                "respuesta": "Retiro total de escombros ejecutado con camión tolva.",
-                "conformidad": True,
-            },
-            {
-                "codigo": "FIS-2026-0004",
                 "numero": 4,
-                "empresa": empresas_dict["79.567.890-1"],
-                "area": areas_dict["Tránsito"],
-                "supervisor": supervisores_dict["8.456.789-1"],
-                "contrato": contratos_dict["CT-2026-001"],
-                "prioridad": prioridades_dict["Muy alta"],
-                "estado": EstadoTicket.CERRADO,
+                "empresa": "79.567.890-1",
+                "area": "Tránsito",
+                "contrato": "CT-2026-001",
+                "prioridad": "Muy alta",
+                "estado": EstadoTicket.RESPONDIDO,
                 "descripcion": "Pintura termoplástica de paso peatonal desprendida frente a Colegio San Vicente.",
-                "dias_atras": 12,
+                "dias_atras": 0,
                 "sector": "Villa Alegre",
                 "direccion": "Calle Prat 890",
                 "respuesta": "Repintado completo con material termoplástico reflectante.",
-                "conformidad": True,
-                "cierre": True,
+                "comentario": "La respuesta queda pendiente de revisión municipal.",
             },
             {
-                "codigo": "FIS-2026-0005",
                 "numero": 5,
-                "empresa": empresas_dict["76.123.456-7"],
-                "area": areas_dict["Obras Municipales"],
-                "supervisor": supervisores_dict["9.876.543-2"],
-                "contrato": contratos_dict["CT-2024-018"],
-                "prioridad": prioridades_dict["Urgente"],
+                "empresa": "77.890.123-4",
+                "area": "Aseo y Ornato",
+                "contrato": "CT-2025-031",
+                "prioridad": "Alta",
+                "estado": EstadoTicket.REQUIERE_NUEVA_SUBSANACION,
+                "descripcion": "Riego insuficiente en paños de césped recién instalados en Parque Oriente.",
+                "dias_atras": 1,
+                "sector": "Parque Oriente",
+                "direccion": "Av. Los Aromos 210",
+                "respuesta": "Se reprogramó el calendario de riego del sector sur y se repondrán las especies perdidas.",
+                "solicitud": "Falta acreditar la reposición de las especies perdidas. Se solicita nuevo antecedente fotográfico.",
+            },
+            {
+                "numero": 6,
+                "empresa": "78.456.789-0",
+                "area": "Obras Municipales",
+                "contrato": "CT-2025-027",
+                "prioridad": "Baja",
+                "estado": EstadoTicket.REQUIERE_NUEVA_SUBSANACION,
+                "descripcion": "Soleras dañadas y demarcación vial desgastada en el cruce peatonal de calle Balmaceda.",
+                "dias_atras": 2,
+                "sector": "Balmaceda",
+                "direccion": "Calle Balmaceda 45",
+                "respuesta": "Se ejecutó la reposición de soleras y la restauración de la demarcación vial.",
+                "solicitud": "La demarcación no cubre el ancho completo del cruce. Se solicita completar la faena.",
+                "comentario": "Se recuerda que el nuevo ciclo requiere una nueva respuesta de la empresa.",
+            },
+            {
+                "numero": 7,
+                "empresa": "76.123.456-7",
+                "area": "Obras Municipales",
+                "contrato": "CT-2024-018",
+                "prioridad": "Urgente",
                 "estado": EstadoTicket.VENCIDO,
                 "descripcion": "Tapa de cámara de alcantarillado rota generando riesgo inminente de accidente.",
-                "dias_atras": 6,
+                "dias_atras": 20,
                 "sector": "Población Lautaro",
                 "direccion": "Pasaje Los Notros s/n",
             },
+            {
+                "numero": 8,
+                "empresa": "77.890.123-4",
+                "area": "Medio Ambiente",
+                "contrato": "CT-2025-031",
+                "prioridad": "Normal",
+                "estado": EstadoTicket.SUBSANADO_CONFORME,
+                "descripcion": "Árboles podados sin retiro oportuno de residuos vegetales en el perímetro de la plaza.",
+                "dias_atras": 8,
+                "sector": "Plaza de Armas",
+                "direccion": "Calle San Martín 120",
+                "respuesta": "Se retiró la totalidad de los residuos vegetales. Se adjunta registro fotográfico de la faena.",
+                "conformidad": "Verificado en terreno: residuos retirados y sector despejado.",
+            },
+            {
+                "numero": 9,
+                "empresa": "78.456.789-0",
+                "area": "Tránsito",
+                "contrato": "CT-2025-027",
+                "prioridad": "Alta",
+                "estado": EstadoTicket.CERRADO,
+                "descripcion": "Señalética provisoria de corte de calzada retirada antes del término de la faena.",
+                "dias_atras": 15,
+                "sector": "Centro",
+                "direccion": "Av. Julio Hemmelmann 90",
+                "respuesta": "Se repuso la señalética y se reforzó la delimitación del área de trabajo.",
+                "conformidad": "Se verificó la señalética instalada conforme a la especificación técnica.",
+                "cierre": "Cierre formal validado por ITO municipal.",
+            },
+            {
+                "numero": 10,
+                "empresa": "76.123.456-7",
+                "area": "Obras Municipales",
+                "contrato": "CT-2024-018",
+                "prioridad": "Normal",
+                "estado": EstadoTicket.CERRADO,
+                "descripcion": "Baches sin reparar en acceso a paso peatonal regulado; reparación incompleta.",
+                "dias_atras": 25,
+                "sector": "Sector Estación",
+                "direccion": "Calle Los Copihues 120",
+                "respuesta": "Se ejecutó el bacheo del tramo superior.",
+                "solicitud": "La reparación no cubre todo el ancho del paso peatonal. Se solicita completar la faena.",
+                "respuesta2": "Se completó la reparación del ancho total del paso peatonal y se compactó el sector.",
+                "conformidad": "Inspección final en terreno conforme a la especificación técnica.",
+                "cierre": "Ticket cerrado con conformidad técnica.",
+            },
         ]
 
-        for dt in demo_tickets:
-            f_obs = hoy - timedelta(days=dt["dias_atras"])
-            plazo = dt["prioridad"].dias_habiles
-            f_venc = calcular_fecha_vencimiento(f_obs, plazo)
+        for datos in demo_tickets:
+            empresa = empresas[datos["empresa"]]
+            supervisor = supervisores[datos["empresa"]]
+            prioridad = prioridades[datos["prioridad"]]
+            fecha_observacion = hoy - timedelta(days=datos["dias_atras"])
+            fecha_vencimiento = calcular_fecha_vencimiento(fecha_observacion, prioridad.dias_habiles)
+            ahora = timezone.now()
+            # Se dejan horas de margen para que ningún evento quede en el futuro.
+            fecha_creacion = ahora - timedelta(days=datos["dias_atras"], hours=6)
+            fecha_subsanado = None
+            fecha_cierre = None
 
-            ticket_obj, created = Ticket.objects.update_or_create(
-                codigo=dt["codigo"],
-                defaults={
-                    "numero": dt["numero"],
-                    "anio": 2026,
-                    "empresa": dt["empresa"],
-                    "area": dt["area"],
-                    "contrato": dt["contrato"],
-                    "prioridad": dt["prioridad"],
-                    "creado_por": carolina_user,
-                    "estado": dt["estado"],
-                    "es_borrador": False,
-                    "descripcion": dt["descripcion"],
-                    "fecha_observacion": f_obs,
-                    "plazo_dias_habiles": plazo,
-                    "fecha_vencimiento": f_venc,
-                    "sector": dt["sector"],
-                    "direccion": dt["direccion"],
-                    "referencia_ubicacion": "Inspección en terreno",
-                    "latitud": -37.5028,
-                    "longitud": -72.6739,
-                    "fecha_subsanado": timezone.now() if dt.get("conformidad") else None,
-                    "subsanado_por": carolina_user if dt.get("conformidad") else None,
-                    "fecha_cierre": timezone.now() if dt.get("cierre") else None,
-                    "cerrado_por": admin_user if dt.get("cierre") else None,
-                    "comentario_cierre": "Cierre formal validado por ITO municipal." if dt.get("cierre") else None,
-                },
+            ticket = Ticket.objects.create(
+                codigo=f"FIS-{hoy.year}-{datos['numero']:04d}",
+                numero=datos["numero"],
+                anio=hoy.year,
+                empresa=empresa,
+                area=areas[datos["area"]],
+                supervisor=supervisor,
+                contrato=contratos[datos["contrato"]],
+                prioridad=prioridad,
+                creado_por=usuarios["creador"],
+                estado=datos["estado"],
+                es_borrador=False,
+                descripcion=datos["descripcion"],
+                fecha_observacion=fecha_observacion,
+                plazo_dias_habiles=prioridad.dias_habiles,
+                fecha_vencimiento=fecha_vencimiento,
+                sector=datos["sector"],
+                direccion=datos["direccion"],
+                referencia_ubicacion="Inspección en terreno",
+                latitud=-37.5028,
+                longitud=-72.6739,
+                fecha_subsanado=fecha_subsanado,
+                subsanado_por=usuarios["creador"] if datos.get("conformidad") else None,
+                fecha_cierre=fecha_cierre,
+                cerrado_por=usuarios["cerrador"] if datos.get("cierre") else None,
+                comentario_cierre=datos.get("cierre"),
+            )
+            Ticket.objects.filter(pk=ticket.pk).update(fecha_creacion=fecha_creacion)
+
+            TicketParticipante.objects.create(
+                ticket=ticket,
+                usuario=usuarios["creador"],
+                rol=RolParticipante.CREADOR,
+            )
+            if supervisor.usuario_id != usuarios["creador"].pk:
+                TicketParticipante.objects.create(
+                    ticket=ticket,
+                    usuario=supervisor.usuario,
+                    rol=RolParticipante.SUPERVISOR,
+                )
+
+            eventos = [
+                (TipoActuacion.CREACION, usuarios["creador"], datos["descripcion"], "", EstadoTicket.ABIERTO, 1),
+            ]
+            if datos.get("respuesta"):
+                eventos.append((
+                    TipoActuacion.RESPUESTA_EMPRESA,
+                    supervisor.usuario,
+                    datos["respuesta"],
+                    EstadoTicket.ABIERTO,
+                    EstadoTicket.RESPONDIDO,
+                    1,
+                ))
+            if datos.get("solicitud"):
+                eventos.append((
+                    TipoActuacion.SOLICITUD_SUBSANACION,
+                    usuarios["creador"],
+                    datos["solicitud"],
+                    EstadoTicket.RESPONDIDO,
+                    EstadoTicket.REQUIERE_NUEVA_SUBSANACION,
+                    2,
+                ))
+            if datos.get("respuesta2"):
+                eventos.append((
+                    TipoActuacion.RESPUESTA_EMPRESA,
+                    supervisor.usuario,
+                    datos["respuesta2"],
+                    EstadoTicket.REQUIERE_NUEVA_SUBSANACION,
+                    EstadoTicket.RESPONDIDO,
+                    2,
+                ))
+            if datos.get("comentario"):
+                eventos.append((
+                    TipoActuacion.COMENTARIO,
+                    usuarios["creador"],
+                    datos["comentario"],
+                    "",
+                    "",
+                    2 if datos.get("solicitud") else 1,
+                ))
+            if datos.get("conformidad"):
+                eventos.append((
+                    TipoActuacion.CONFORMIDAD,
+                    usuarios["creador"],
+                    datos["conformidad"],
+                    EstadoTicket.RESPONDIDO,
+                    EstadoTicket.SUBSANADO_CONFORME,
+                    2 if datos.get("solicitud") else 1,
+                ))
+            if datos.get("cierre"):
+                eventos.append((
+                    TipoActuacion.CIERRE,
+                    usuarios["cerrador"],
+                    datos["cierre"],
+                    EstadoTicket.SUBSANADO_CONFORME,
+                    EstadoTicket.CERRADO,
+                    2 if datos.get("solicitud") else 1,
+                ))
+            if datos["estado"] == EstadoTicket.VENCIDO:
+                eventos.append((
+                    TipoActuacion.VENCIMIENTO,
+                    None,
+                    f"Plazo de respuesta ({prioridad.dias_habiles} días hábiles) expirado el {fecha_vencimiento.strftime('%d-%m-%Y')}.",
+                    EstadoTicket.ABIERTO,
+                    EstadoTicket.VENCIDO,
+                    1,
+                ))
+
+            for indice, (tipo, usuario, contenido, estado_anterior, estado_nuevo, ciclo) in enumerate(eventos):
+                actuacion = TicketActuacion.objects.create(
+                    ticket=ticket,
+                    usuario=usuario,
+                    tipo=tipo,
+                    ciclo=ciclo,
+                    contenido=contenido,
+                    estado_anterior=estado_anterior,
+                    estado_nuevo=estado_nuevo,
+                )
+                TicketActuacion.objects.filter(pk=actuacion.pk).update(
+                    created_at=fecha_creacion + timedelta(hours=indice + 1)
+                )
+
+            fecha_subsanado = next(
+                (
+                    fecha_creacion + timedelta(hours=indice + 1)
+                    for indice, evento in enumerate(eventos)
+                    if evento[0] == TipoActuacion.CONFORMIDAD
+                ),
+                None,
+            )
+            fecha_cierre = next(
+                (
+                    fecha_creacion + timedelta(hours=indice + 1)
+                    for indice, evento in enumerate(eventos)
+                    if evento[0] == TipoActuacion.CIERRE
+                ),
+                None,
+            )
+            Ticket.objects.filter(pk=ticket.pk).update(
+                fecha_subsanado=fecha_subsanado,
+                fecha_cierre=fecha_cierre,
             )
 
-            # Participantes
-            TicketParticipante.objects.get_or_create(
-                ticket=ticket_obj,
-                usuario=carolina_user,
-                defaults={"rol": RolParticipante.CREADOR},
-            )
-            if dt["supervisor"].usuario:
-                TicketParticipante.objects.get_or_create(
-                    ticket=ticket_obj,
-                    usuario=dt["supervisor"].usuario,
-                    defaults={"rol": RolParticipante.SUPERVISOR},
-                )
+            self.stdout.write(f"  - Ticket '{ticket.codigo}' ({ticket.get_estado_display()}) listo.")
 
-            # Actuación de creación
-            TicketActuacion.objects.get_or_create(
-                ticket=ticket_obj,
-                tipo=TipoActuacion.CREACION,
-                defaults={
-                    "usuario": carolina_user,
-                    "ciclo": 1,
-                    "contenido": dt["descripcion"],
-                    "estado_anterior": "",
-                    "estado_nuevo": EstadoTicket.ABIERTO,
-                },
-            )
-
-            # Actuación de respuesta si aplica
-            if dt.get("respuesta"):
-                TicketActuacion.objects.get_or_create(
-                    ticket=ticket_obj,
-                    tipo=TipoActuacion.RESPUESTA_EMPRESA,
-                    defaults={
-                        "usuario": dt["supervisor"].usuario,
-                        "ciclo": 1,
-                        "contenido": dt["respuesta"],
-                        "estado_anterior": EstadoTicket.ABIERTO,
-                        "estado_nuevo": EstadoTicket.RESPONDIDO,
-                    },
-                )
-
-            # Actuación de conformidad si aplica
-            if dt.get("conformidad"):
-                TicketActuacion.objects.get_or_create(
-                    ticket=ticket_obj,
-                    tipo=TipoActuacion.CONFORMIDAD,
-                    defaults={
-                        "usuario": carolina_user,
-                        "ciclo": 1,
-                        "contenido": "Inspección en terreno verifica subsanación completa.",
-                        "estado_anterior": EstadoTicket.RESPONDIDO,
-                        "estado_nuevo": EstadoTicket.SUBSANADO_CONFORME,
-                    },
-                )
-
-            # Actuación de cierre si aplica
-            if dt.get("cierre"):
-                TicketActuacion.objects.get_or_create(
-                    ticket=ticket_obj,
-                    tipo=TipoActuacion.CIERRE,
-                    defaults={
-                        "usuario": admin_user,
-                        "ciclo": 1,
-                        "contenido": "Cierre formal validado por ITO municipal.",
-                        "estado_anterior": EstadoTicket.SUBSANADO_CONFORME,
-                        "estado_nuevo": EstadoTicket.CERRADO,
-                    },
-                )
-
-            self.stdout.write(f"  - Ticket '{ticket_obj.codigo}' ({ticket_obj.get_estado_display()}) listo.")
-
-        self.stdout.write(self.style.SUCCESS("Datos iniciales poblados correctamente."))
+    def _limpiar_media(self):
+        media_root = Path(settings.MEDIA_ROOT)
+        for subdir in ("adjuntos_tickets", "borradores"):
+            path = media_root / subdir
+            if path.exists():
+                shutil.rmtree(path)
+                self.stdout.write(f"  - Eliminado {path}")

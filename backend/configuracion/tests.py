@@ -7,9 +7,15 @@ from django.test import TestCase, override_settings
 from rest_framework import status
 from rest_framework.test import APITestCase
 
-from configuracion.models import Area, DestinatarioNotificacion, Prioridad
+from configuracion.models import Area, DestinatarioNotificacion, ParametroSistema, Prioridad
 from contratos.models import Contrato, Empresa, Supervisor
-from tickets.models import Ticket, TicketActuacion
+from tickets.models import (
+    BorradorTicket,
+    EstadoTicket,
+    Ticket,
+    TicketActuacion,
+    TipoActuacion,
+)
 from usuarios.models import RolUsuario, Usuario
 
 
@@ -93,6 +99,68 @@ class AdminUsuariosAPITestCase(APITestCase):
         self.assertEqual(response.data['rol'], 'MUNICIPAL')
         self.assertEqual(response.data['cargo'], 'INSPECTOR')
 
+    def test_crea_y_actualiza_inspector_con_varias_areas(self):
+        otra = Area.objects.create(nombre='Tránsito')
+        response = self.client.post(
+            '/api/configuracion/admin/usuarios/',
+            {
+                'nombre': 'Inspector Multi', 'correo': 'multi@test.cl',
+                'rut': '12345678-5', 'rol': 'MUNICIPAL', 'cargo': 'INSPECTOR',
+                'areas_ids': [self.area.id, otra.id],
+                'password': 'password123', 'is_active': True,
+            },
+            format='json',
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        usuario = Usuario.objects.get(email='multi@test.cl')
+        self.assertEqual(usuario.ids_areas(), {self.area.id, otra.id})
+        self.assertEqual({area['id'] for area in response.data['areas']}, {self.area.id, otra.id})
+
+        response = self.client.patch(
+            f'/api/configuracion/admin/usuarios/{usuario.id}/',
+            {'areas_ids': [otra.id]}, format='json',
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        usuario.refresh_from_db()
+        self.assertEqual(usuario.ids_areas(), {otra.id})
+
+    def test_exige_rut_municipal_al_crear_y_editar_cuentas_antiguas(self):
+        datos = {
+            'nombre': 'Inspector Nuevo',
+            'correo': 'sin-rut@test.cl',
+            'rol': 'MUNICIPAL',
+            'cargo': 'INSPECTOR',
+            'area_id': self.area.id,
+            'password': 'password123',
+        }
+        response = self.client.post(
+            '/api/configuracion/admin/usuarios/', datos, format='json',
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('rut', response.data)
+        self.assertFalse(Usuario.objects.filter(email='sin-rut@test.cl').exists())
+
+        usuario = Usuario.objects.create_user(
+            email='legado-sin-rut@test.cl',
+            password='password123',
+            nombre='Usuario legado',
+            rol=RolUsuario.USUARIO_MUNICIPAL,
+            area=self.area,
+        )
+        ruta = f'/api/configuracion/admin/usuarios/{usuario.id}/'
+        response = self.client.patch(
+            ruta, {'nombre': 'Usuario actualizado'}, format='json',
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('rut', response.data)
+
+        response = self.client.patch(
+            ruta, {'rut': '12.345.678-5'}, format='json',
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        usuario.refresh_from_db()
+        self.assertEqual(usuario.rut, '12.345.678-5')
+
     def test_crea_y_actualiza_supervisor_con_empresa(self):
         response = self.client.post(
             '/api/configuracion/admin/usuarios/',
@@ -139,16 +207,24 @@ class AdminUsuariosAPITestCase(APITestCase):
 
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
 
-    def test_exige_area_a_directores_e_inspectores(self):
-        for cargo in ('DIRECTOR', 'INSPECTOR'):
-            with self.subTest(cargo=cargo):
-                response = self.client.post('/api/configuracion/admin/usuarios/', {
-                    'nombre': 'Municipal', 'correo': f'{cargo}@test.cl',
-                    'rol': 'MUNICIPAL', 'cargo': cargo, 'password': 'password123',
-                }, format='json')
-                self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-                self.assertIn('area_id', response.data)
-                self.assertFalse(Usuario.objects.filter(email=f'{cargo}@test.cl').exists())
+    def test_exige_area_a_inspectores(self):
+        response = self.client.post('/api/configuracion/admin/usuarios/', {
+            'nombre': 'Municipal', 'correo': 'inspector@test.cl',
+            'rol': 'MUNICIPAL', 'cargo': 'INSPECTOR', 'password': 'password123',
+            'rut': '12.345.678-5',
+        }, format='json')
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('area_id', response.data)
+        self.assertFalse(Usuario.objects.filter(email='inspector@test.cl').exists())
+
+    def test_director_puede_no_tener_area(self):
+        response = self.client.post('/api/configuracion/admin/usuarios/', {
+            'nombre': 'Directora', 'correo': 'directora@test.cl',
+            'rol': 'MUNICIPAL', 'cargo': 'DIRECTOR', 'password': 'password123',
+            'rut': '12.345.678-5',
+        }, format='json')
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertIsNone(response.data['area'])
 
     def test_rechaza_area_inactiva_o_inexistente(self):
         inactiva = Area.objects.create(nombre='Unidad inactiva', activo=False)
@@ -157,7 +233,7 @@ class AdminUsuariosAPITestCase(APITestCase):
                 response = self.client.post('/api/configuracion/admin/usuarios/', {
                     'nombre': 'Directora', 'correo': 'directora@test.cl',
                     'rol': 'MUNICIPAL', 'cargo': 'DIRECTOR', 'password': 'password123',
-                    'area_id': area_id,
+                    'rut': '12.345.678-5', 'area_id': area_id,
                 }, format='json')
                 self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
                 self.assertIn('area_id', response.data)
@@ -170,7 +246,9 @@ class AdminUsuariosAPITestCase(APITestCase):
         ruta = f'/api/configuracion/admin/usuarios/{usuario.id}/'
         for area in (self.area, Area.objects.create(nombre='Tránsito')):
             with self.subTest(area=area.nombre):
-                response = self.client.patch(ruta, {'area_id': area.id}, format='json')
+                response = self.client.patch(
+                    ruta, {'area_id': area.id, 'rut': '12.345.678-5'}, format='json',
+                )
                 self.assertEqual(response.status_code, status.HTTP_200_OK)
                 usuario.refresh_from_db()
                 self.assertEqual(usuario.area, area)
@@ -183,15 +261,15 @@ class AdminUsuariosAPITestCase(APITestCase):
         self.assertEqual(usuario.area, area)
 
         response = self.client.patch(ruta, {'area_id': None}, format='json')
-        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
         usuario.refresh_from_db()
-        self.assertEqual(usuario.area, area)
+        self.assertIsNone(usuario.area)
 
     def test_administrador_puede_no_tener_area(self):
         response = self.client.post('/api/configuracion/admin/usuarios/', {
             'nombre': 'Administrador', 'correo': 'otro-admin@test.cl',
             'rol': 'MUNICIPAL', 'cargo': 'ADMINISTRADOR', 'password': 'password123',
-            'area_id': None,
+            'rut': '12.345.678-5', 'area_id': None,
         }, format='json')
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.assertIsNone(response.data['area'])
@@ -245,24 +323,135 @@ class PrioridadesAPITestCase(APITestCase):
         self.assertFalse(Prioridad.objects.filter(nombre='Sin plazo').exists())
 
 
+class ConfiguracionAvisosTicketAPITestCase(APITestCase):
+    def setUp(self):
+        self.admin = Usuario.objects.create_user(
+            email='admin-avisos@test.cl',
+            password='password123',
+            nombre='Administradora',
+            rol=RolUsuario.ADMINISTRADOR,
+        )
+        self.client.force_authenticate(user=self.admin)
+
+    def test_guarda_y_expone_configuracion_de_tickets(self):
+        respuesta = self.client.patch(
+            '/api/configuracion/',
+            {
+                'dias_anticipacion_ticket': 4,
+                'repetir_avisos_ticket': False,
+                'frecuencia_avisos_ticket_dias': 3,
+            },
+            format='json',
+        )
+
+        self.assertEqual(respuesta.status_code, status.HTTP_200_OK)
+        self.assertEqual(respuesta.data['dias_anticipacion_ticket'], 4)
+        self.assertFalse(respuesta.data['repetir_avisos_ticket'])
+        self.assertEqual(respuesta.data['frecuencia_avisos_ticket_dias'], 3)
+        self.assertEqual(
+            ParametroSistema.objects.get(clave='FRECUENCIA_RECORDATORIO_DIAS').valor,
+            '3',
+        )
+
+        invalida = self.client.patch(
+            '/api/configuracion/',
+            {'dias_anticipacion_ticket': 0},
+            format='json',
+        )
+        self.assertEqual(invalida.status_code, status.HTTP_400_BAD_REQUEST)
+
+
 class DatosInicialesAreasTestCase(TestCase):
-    def test_datos_iniciales_asignan_area_sin_sobrescribir_asignaciones(self):
+    def test_datos_iniciales_conservan_usuarios_sin_sobrescribir_asignaciones(self):
         transito = Area.objects.create(nombre='Tránsito')
         carolina = Usuario.objects.create_user(
             email='carolina.vega@nacimiento.cl', nombre='Carolina Vega',
-            rol=RolUsuario.USUARIO_MUNICIPAL, area=transito,
+            password='clave-personal', rol=RolUsuario.USUARIO_MUNICIPAL, area=transito,
         )
 
-        call_command('poblar_datos_iniciales', stdout=StringIO())
+        call_command('poblar_datos_iniciales', '--noinput', stdout=StringIO())
 
         carolina.refresh_from_db()
         self.assertEqual(carolina.area, transito)
+        self.assertTrue(carolina.check_password('clave-personal'))
         for correo in ('director.obras@nacimiento.cl', 'jorge.paredes@nacimiento.cl'):
             self.assertEqual(Usuario.objects.get(email=correo).area.nombre, 'Obras Municipales')
         self.assertIsNone(Usuario.objects.get(email='admin@nacimiento.cl').area_id)
         self.assertFalse(Usuario.objects.filter(
             rol=RolUsuario.SUPERVISOR_EMPRESA, area__isnull=False,
         ).exists())
+
+
+class PoblarDatosInicialesTestCase(TestCase):
+    def test_reemplaza_datos_y_deja_diez_tickets_con_estados_variados(self):
+        temp_media = tempfile.mkdtemp()
+        with override_settings(MEDIA_ROOT=temp_media):
+            os.makedirs(os.path.join(temp_media, 'adjuntos_tickets'), exist_ok=True)
+            os.makedirs(os.path.join(temp_media, 'borradores'), exist_ok=True)
+
+            area = Area.objects.create(nombre='Obras Municipales')
+            prioridad = Prioridad.objects.create(nombre='Normal', dias_habiles=5)
+            operador = Usuario.objects.create_user(
+                email='operador@test.cl', password='clave-personal',
+                nombre='Operador Existente', rol=RolUsuario.USUARIO_MUNICIPAL, area=area,
+            )
+            empresa = Empresa.objects.create(rut='11111111-1', nombre='Empresa Antigua')
+            contrato = Contrato.objects.create(
+                codigo='CT-ANTIGUO', nombre='Contrato Antiguo', empresa=empresa,
+                fecha_inicio='2026-01-01', fecha_termino='2026-12-31',
+            )
+            ticket = Ticket.objects.create(
+                codigo='FIS-ANTIGUO', numero=999, anio=2026, empresa=empresa, area=area,
+                contrato=contrato, prioridad=prioridad, creado_por=operador,
+                estado='ABIERTO', descripcion='Ticket que debe desaparecer',
+                plazo_dias_habiles=5, fecha_vencimiento='2026-12-31',
+            )
+            TicketActuacion.objects.create(ticket=ticket, usuario=operador, tipo='creacion')
+            BorradorTicket.objects.create(usuario=operador, datos={'descripcion': 'Borrador antiguo'})
+
+            call_command('poblar_datos_iniciales', '--noinput', stdout=StringIO())
+
+            self.assertFalse(Ticket.objects.filter(codigo='FIS-ANTIGUO').exists())
+            self.assertEqual(Ticket.objects.count(), 10)
+            self.assertEqual(BorradorTicket.objects.count(), 0)
+            self.assertFalse(Empresa.objects.filter(rut='11111111-1').exists())
+
+            estados = {estado: Ticket.objects.filter(estado=estado).count() for estado in EstadoTicket.values}
+            self.assertEqual(estados[EstadoTicket.ABIERTO], 2)
+            self.assertEqual(estados[EstadoTicket.RESPONDIDO], 2)
+            self.assertEqual(estados[EstadoTicket.REQUIERE_NUEVA_SUBSANACION], 2)
+            self.assertEqual(estados[EstadoTicket.VENCIDO], 1)
+            self.assertEqual(estados[EstadoTicket.SUBSANADO_CONFORME], 1)
+            self.assertEqual(estados[EstadoTicket.CERRADO], 2)
+
+            for demo in Ticket.objects.all():
+                self.assertTrue(
+                    demo.actuaciones.filter(tipo=TipoActuacion.CREACION).exists(),
+                    demo.codigo,
+                )
+                estado = ""
+                for actuacion in demo.actuaciones.order_by('created_at', 'pk'):
+                    if actuacion.estado_anterior:
+                        self.assertEqual(actuacion.estado_anterior, estado, demo.codigo)
+                    if actuacion.estado_nuevo:
+                        estado = actuacion.estado_nuevo
+                self.assertEqual(estado, demo.estado, demo.codigo)
+            for cerrado in Ticket.objects.filter(estado=EstadoTicket.CERRADO):
+                self.assertIsNotNone(cerrado.fecha_cierre)
+                self.assertIsNotNone(cerrado.cerrado_por_id)
+            for conforme in Ticket.objects.filter(estado=EstadoTicket.SUBSANADO_CONFORME):
+                self.assertIsNotNone(conforme.fecha_subsanado)
+                self.assertIsNotNone(conforme.subsanado_por_id)
+
+            operador.refresh_from_db()
+            self.assertTrue(operador.check_password('clave-personal'))
+            self.assertEqual(operador.rol, RolUsuario.USUARIO_MUNICIPAL)
+            self.assertEqual(operador.area, area)
+
+            call_command('poblar_datos_iniciales', '--noinput', stdout=StringIO())
+            self.assertEqual(Ticket.objects.count(), 10)
+            self.assertFalse(os.path.exists(os.path.join(temp_media, 'adjuntos_tickets')))
+            self.assertFalse(os.path.exists(os.path.join(temp_media, 'borradores')))
 
 
 class BorrarDatosCommandTestCase(TestCase):

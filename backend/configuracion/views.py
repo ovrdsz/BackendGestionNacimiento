@@ -24,10 +24,14 @@ from .serializers import (
 )
 from .servicios import (
     dias_anticipacion_contrato,
+    dias_anticipacion_ticket,
     frecuencia_avisos_contrato_dias,
+    frecuencia_avisos_ticket_dias,
     guardar_parametro,
+    minutos_edicion_ticket,
     modificacion_fecha_habilitada,
     repetir_avisos_contrato,
+    repetir_avisos_ticket,
 )
 
 CLAVES_CONFIGURACION = {
@@ -35,6 +39,10 @@ CLAVES_CONFIGURACION = {
     'dias_anticipacion_contrato': 'DIAS_ANTICIPACION_CONTRATO',
     'repetir_avisos_contrato': 'REPETIR_AVISOS_CONTRATO',
     'frecuencia_avisos_contrato_dias': 'FRECUENCIA_AVISOS_CONTRATO_DIAS',
+    'dias_anticipacion_ticket': 'DIAS_ANTICIPACION_TICKET',
+    'repetir_avisos_ticket': 'REPETIR_AVISOS_TICKET',
+    'frecuencia_avisos_ticket_dias': 'FRECUENCIA_RECORDATORIO_DIAS',
+    'minutos_edicion_ticket': 'MINUTOS_EDICION_TICKET',
 }
 
 DESCRIPCIONES_CONFIGURACION = {
@@ -42,6 +50,10 @@ DESCRIPCIONES_CONFIGURACION = {
     'dias_anticipacion_contrato': 'Días de anticipación para avisar el vencimiento de contratos',
     'repetir_avisos_contrato': 'Repite los avisos de vencimiento de contratos',
     'frecuencia_avisos_contrato_dias': 'Días entre avisos repetidos de vencimiento de contratos',
+    'dias_anticipacion_ticket': 'Días hábiles de anticipación para avisar el vencimiento de tickets',
+    'repetir_avisos_ticket': 'Repite los avisos de vencimiento de tickets',
+    'frecuencia_avisos_ticket_dias': 'Días entre avisos repetidos de vencimiento de tickets',
+    'minutos_edicion_ticket': 'Minutos que el creador puede editar un ticket (1 a 30)',
 }
 
 
@@ -51,6 +63,10 @@ def estado_configuracion():
         'dias_anticipacion_contrato': dias_anticipacion_contrato(),
         'repetir_avisos_contrato': repetir_avisos_contrato(),
         'frecuencia_avisos_contrato_dias': frecuencia_avisos_contrato_dias(),
+        'dias_anticipacion_ticket': dias_anticipacion_ticket(),
+        'repetir_avisos_ticket': repetir_avisos_ticket(),
+        'frecuencia_avisos_ticket_dias': frecuencia_avisos_ticket_dias(),
+        'minutos_edicion_ticket': minutos_edicion_ticket(),
     }
 
 
@@ -65,7 +81,12 @@ class ConfiguracionSistemaView(APIView):
         serializer = ConfiguracionSistemaSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         for clave, valor in serializer.validated_data.items():
-            guardar_parametro(CLAVES_CONFIGURACION[clave], valor, DESCRIPCIONES_CONFIGURACION[clave])
+            guardar_parametro(
+                CLAVES_CONFIGURACION[clave],
+                valor,
+                DESCRIPCIONES_CONFIGURACION[clave],
+                usuario=request.user,
+            )
         return Response(estado_configuracion())
 
 
@@ -83,11 +104,11 @@ class AreaListView(generics.ListCreateAPIView):
     def get_queryset(self):
         user = self.request.user
         qs = Area.objects.filter(activo=True).order_by('nombre')
-        if es_administrador(user):
+        if es_administrador(user) or user.rol == RolUsuario.DIRECTOR:
             return qs
         if user.rol == RolUsuario.SUPERVISOR_EMPRESA:
             return qs.filter(pk__in=tickets_visibles(user).values('area_id'))
-        return qs.filter(pk=user.area_id)
+        return qs.filter(pk__in=user.ids_areas())
 
 
 @extend_schema(summary="Detalle, actualización y eliminación de área municipal")
@@ -108,7 +129,7 @@ class AreaDetailView(generics.RetrieveUpdateDestroyAPIView):
             return qs
         if user.rol == RolUsuario.SUPERVISOR_EMPRESA:
             return qs.filter(pk__in=tickets_visibles(user).values('area_id'), activo=True)
-        return qs.filter(pk=user.area_id, activo=True)
+        return qs.filter(pk__in=user.ids_areas(), activo=True)
 
     def perform_destroy(self, instance):
         try:
@@ -198,14 +219,14 @@ class AdminUsuariosListView(generics.ListCreateAPIView):
     pagination_class = None
 
     def get_queryset(self):
-        return Usuario.objects.select_related('area', 'perfil_supervisor__empresa').order_by('nombre')
+        return Usuario.objects.select_related('area', 'perfil_supervisor__empresa').prefetch_related('areas').order_by('nombre')
 
 
 @extend_schema(summary="Admin: Detalle, modificación y eliminación de usuario")
 class AdminUsuarioDetailView(generics.RetrieveUpdateDestroyAPIView):
     permission_classes = [EsAdministradorMunicipal]
     serializer_class = AdminUsuarioSerializer
-    queryset = Usuario.objects.select_related('area', 'perfil_supervisor__empresa')
+    queryset = Usuario.objects.select_related('area', 'perfil_supervisor__empresa').prefetch_related('areas')
 
     def perform_destroy(self, instance):
         if instance.pk == self.request.user.pk:

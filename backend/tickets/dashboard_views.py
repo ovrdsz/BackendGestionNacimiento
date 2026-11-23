@@ -211,7 +211,7 @@ class ReporteTicketsPDFView(APIView):
     def get(self, request):
         user = request.user
         queryset = (
-            Ticket.objects.select_related('empresa', 'area', 'prioridad')
+            Ticket.objects.select_related('empresa', 'area', 'prioridad', 'creado_por', 'responsable')
             .filter(es_borrador=False)
             .order_by('-fecha_creacion')
         )

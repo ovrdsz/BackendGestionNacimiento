@@ -18,7 +18,7 @@ from .models import (
     TicketEnlaceConsulta,
 )
 from .servicios import MAX_TEXTO_LARGO, calcular_dias_restantes
-from .acceso import puede_participar, acciones_permitidas
+from .acceso import puede_participar, puede_editar_ticket, acciones_permitidas
 from .archivos import url_archivo_ticket
 
 
@@ -124,6 +124,7 @@ class ActuacionSerializer(serializers.ModelSerializer):
         TipoActuacion.CONFORMIDAD: 'CONFORMIDAD',
         TipoActuacion.CIERRE: 'CIERRE',
         TipoActuacion.REAPERTURA: 'REAPERTURA',
+        TipoActuacion.EDICION: 'EDICION',
         TipoActuacion.VENCIMIENTO: 'VENCIMIENTO',
     }
     return mapping.get(obj.tipo, obj.tipo.upper())
@@ -172,6 +173,7 @@ class TicketListSerializer(serializers.ModelSerializer):
   area = serializers.CharField(source='area.nombre')
   supervisor = serializers.SerializerMethodField()
   creador = serializers.SerializerMethodField()
+  responsable = serializers.SerializerMethodField()
   plazo_dias = serializers.IntegerField(source='plazo_dias_habiles')
   coordenadas = serializers.CharField(
       source='coordenadas_texto', default='', read_only=True
@@ -206,6 +208,7 @@ class TicketListSerializer(serializers.ModelSerializer):
         'referencia',
         'coordenadas',
         'creador',
+        'responsable',
     ]
 
   def get_prioridad(self, obj) -> str:
@@ -241,9 +244,18 @@ class TicketListSerializer(serializers.ModelSerializer):
         'rut': obj.creado_por.rut,
     }
 
+  def get_responsable(self, obj):
+    usuario = obj.responsable or obj.creado_por
+    return {
+        'id': usuario.id,
+        'nombre': usuario.nombre,
+        'rut': usuario.rut,
+    }
+
 
 class TicketDetailSerializer(TicketListSerializer):
   puede_participar = serializers.SerializerMethodField()
+  puede_editar = serializers.SerializerMethodField()
   acciones_permitidas = serializers.SerializerMethodField()
   contrato_detalle = serializers.SerializerMethodField()
   fotos = serializers.SerializerMethodField()
@@ -253,6 +265,7 @@ class TicketDetailSerializer(TicketListSerializer):
   class Meta(TicketListSerializer.Meta):
     fields = TicketListSerializer.Meta.fields + [
         'puede_participar',
+        'puede_editar',
         'acciones_permitidas',
         'contrato_detalle',
         'fotos',
@@ -263,6 +276,12 @@ class TicketDetailSerializer(TicketListSerializer):
   def get_puede_participar(self, obj) -> bool:
     request = self.context.get('request')
     return bool(request and request.user.is_authenticated and puede_participar(request.user, obj))
+
+  def get_puede_editar(self, obj) -> bool:
+    request = self.context.get('request')
+    if not request or not request.user.is_authenticated or self.context.get('consulta_publica'):
+      return False
+    return puede_editar_ticket(request.user, obj)
 
   def get_acciones_permitidas(self, obj) -> list[str]:
     request = self.context.get('request')
@@ -303,6 +322,7 @@ class CrearTicketSerializer(serializers.Serializer):
   contrato_id = serializers.IntegerField(required=False)
   area = serializers.CharField(required=False)
   area_id = serializers.IntegerField(required=False)
+  responsable_id = serializers.IntegerField(required=False, allow_null=True)
   prioridad = serializers.CharField()
   fecha_observacion = serializers.CharField()
   descripcion = serializers.CharField(max_length=MAX_TEXTO_LARGO)
@@ -312,6 +332,10 @@ class CrearTicketSerializer(serializers.Serializer):
   latitud = serializers.DecimalField(max_digits=10, decimal_places=7, required=False, allow_null=True)
   longitud = serializers.DecimalField(max_digits=10, decimal_places=7, required=False, allow_null=True)
   es_borrador = serializers.BooleanField(required=False, default=False)
+
+
+class EditarTicketSerializer(CrearTicketSerializer):
+    pass
 
 
 class RegistrarActuacionRequestSerializer(serializers.Serializer):
@@ -355,6 +379,7 @@ class NotificacionSerializer(serializers.ModelSerializer):
         TipoActuacion.CONFORMIDAD: 'CONFORMIDAD',
         TipoActuacion.CIERRE: 'CIERRE',
         TipoActuacion.REAPERTURA: 'REAPERTURA',
+        TipoActuacion.EDICION: 'EDICION',
         TipoActuacion.VENCIMIENTO: 'VENCIMIENTO',
         TipoActuacion.RECORDATORIO: 'VENCIMIENTO',
         TipoActuacion.ACTUALIZACION_CONTRATO: 'ACTUALIZACION_CONTRATO',

@@ -10,13 +10,13 @@ class RolUsuario(models.TextChoices):
     SUPERVISOR_EMPRESA = 'supervisor_empresa', 'Supervisor de Empresa'
 
 
-def validar_area_usuario(rol, area):
-    if rol == RolUsuario.SUPERVISOR_EMPRESA and area is not None:
+def validar_areas_usuario(rol, areas):
+    if rol == RolUsuario.SUPERVISOR_EMPRESA and areas:
         raise ValidationError({'area': 'Los supervisores se vinculan a una empresa, no a un área municipal.'})
-    if rol in (RolUsuario.DIRECTOR, RolUsuario.USUARIO_MUNICIPAL) and area is None:
-        raise ValidationError({'area': 'Selecciona un área para el director o usuario municipal.'})
-    if area is not None and not area.activo:
-        raise ValidationError({'area': 'Selecciona un área municipal activa.'})
+    if rol == RolUsuario.USUARIO_MUNICIPAL and not areas:
+        raise ValidationError({'area': 'Selecciona al menos un área para el usuario municipal.'})
+    if any(not area.activo for area in areas):
+        raise ValidationError({'area': 'Selecciona áreas municipales activas.'})
 
 
 class UsuarioManager(BaseUserManager):
@@ -70,8 +70,14 @@ class Usuario(AbstractBaseUser, PermissionsMixin):
         null=True,
         blank=True,
         related_name='usuarios',
-        verbose_name='Área municipal',
-        help_text='Dirección o unidad municipal. Obligatoria para directores e inspectores.',
+        verbose_name='Área municipal principal',
+        help_text='Área histórica; se conserva para datos anteriores.',
+    )
+    areas = models.ManyToManyField(
+        'configuracion.Area',
+        blank=True,
+        related_name='usuarios_asignados',
+        verbose_name='Áreas municipales',
     )
     puede_dar_conformidad = models.BooleanField(
         default=False,
@@ -104,7 +110,23 @@ class Usuario(AbstractBaseUser, PermissionsMixin):
 
     def clean(self):
         super().clean()
-        validar_area_usuario(self.rol, self.area)
+        areas = list(self.areas.all()) if self.pk else []
+        if self.area_id and self.area not in areas:
+            areas.append(self.area)
+        validar_areas_usuario(self.rol, areas)
+
+    def ids_areas(self):
+        """Áreas asignadas, incluyendo la histórica para registros previos."""
+        ids = set(self.areas.values_list('pk', flat=True))
+        if self.area_id:
+            ids.add(self.area_id)
+        return ids
+
+    def areas_activas(self):
+        areas = list(self.areas.filter(activo=True))
+        if self.area_id and self.area.activo and self.area not in areas:
+            areas.append(self.area)
+        return areas
 
     @property
     def supervisor_perfil(self):

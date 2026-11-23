@@ -8,7 +8,7 @@ from rest_framework.test import APIClient
 from rest_framework import status
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
-from configuracion.models import Area, Prioridad
+from configuracion.models import Area, ParametroSistema, Prioridad, RegistroConfiguracion
 from contratos.models import Empresa, Supervisor, Contrato
 from usuarios.models import Usuario, RolUsuario
 from .models import (
@@ -428,6 +428,49 @@ class APITicketsTestCase(ArchivosTemporalesMixin, TestCase):
         self.assertEqual(response.data['adjuntos'][0]['nombre_original'], 'informe.pdf')
         self.assertEqual(response.data['adjuntos'][0]['tipo'], TipoAdjunto.DOCUMENTO)
 
+    def test_responsable_automatico_e_inspector_asignado_por_admin(self):
+        inspector = Usuario.objects.create_user(
+            email="inspector@test.cl", password="pass", nombre="Inspectora",
+            rut="22.222.222-2", rol=RolUsuario.USUARIO_MUNICIPAL, area=self.area,
+        )
+        ticket_inspector = crear_ticket_servicio(
+            creador=inspector, empresa=self.empresa, area=self.area,
+            prioridad=self.prioridad, contrato=self.contrato,
+            descripcion="Creado por inspector", fecha_observacion=date(2026, 10, 5),
+            direccion="Calle Uno 1",
+        )
+        self.assertEqual(ticket_inspector.responsable, inspector)
+
+        ticket_admin = crear_ticket_servicio(
+            creador=self.admin, empresa=self.empresa, area=self.area,
+            prioridad=self.prioridad, contrato=self.contrato,
+            responsable=inspector, descripcion="Asignado por admin",
+            fecha_observacion=date(2026, 10, 5), direccion="Calle Dos 2",
+        )
+        self.assertEqual(ticket_admin.responsable, inspector)
+
+        ticket_sin_inspector = crear_ticket_servicio(
+            creador=self.admin, empresa=self.empresa, area=self.area,
+            prioridad=self.prioridad, contrato=self.contrato,
+            descripcion="Sin inspector", fecha_observacion=date(2026, 10, 5),
+            direccion="Calle Tres 3",
+        )
+        self.assertEqual(ticket_sin_inspector.responsable, self.admin)
+
+    def test_rechaza_responsable_de_otra_area(self):
+        otra_area = Area.objects.create(nombre="Tránsito")
+        inspector = Usuario.objects.create_user(
+            email="transito@test.cl", password="pass", nombre="Inspector Tránsito",
+            rut="33.333.333-3", rol=RolUsuario.USUARIO_MUNICIPAL, area=otra_area,
+        )
+        with self.assertRaises(ValidationError):
+            crear_ticket_servicio(
+                creador=self.admin, empresa=self.empresa, area=self.area,
+                prioridad=self.prioridad, contrato=self.contrato,
+                responsable=inspector, descripcion="Área incorrecta",
+                fecha_observacion=date(2026, 10, 5), direccion="Calle Cuatro 4",
+            )
+
     def test_crear_ticket_endpoint(self):
         self.client.force_authenticate(user=self.admin)
         payload = {
@@ -445,6 +488,27 @@ class APITicketsTestCase(ArchivosTemporalesMixin, TestCase):
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.assertEqual(response.data['codigo'], 'FIS-2026-0002')
         self.assertEqual(response.data['estado'], EstadoTicket.ABIERTO)
+
+    def test_crear_ticket_endpoint_asigna_inspector_responsable(self):
+        inspector = Usuario.objects.create_user(
+            email="inspector-endpoint@test.cl", password="pass", nombre="Inspectora",
+            rut="44.444.444-4", rol=RolUsuario.USUARIO_MUNICIPAL, area=self.area,
+        )
+        self.client.force_authenticate(user=self.admin)
+        response = self.client.post('/api/tickets/', {
+            "empresa_rut": "76.123.456-7",
+            "supervisor_rut": "9.876.543-2",
+            "contrato": "CT-2024-018",
+            "area": "Obras Municipales",
+            "prioridad": "NORMAL",
+            "fecha_observacion": "2026-10-06",
+            "descripcion": "Falta de tapas de cámaras en vereda",
+            "direccion": "Av. Principal 456",
+            "responsable_id": inspector.id,
+        })
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response.data['responsable']['id'], inspector.id)
+        self.assertEqual(Ticket.objects.get(pk=response.data['id']).responsable, inspector)
 
     def test_crear_ticket_rechaza_direccion_vacia(self):
         self.client.force_authenticate(user=self.admin)
@@ -1169,3 +1233,473 @@ class APITicketsTestCase(ArchivosTemporalesMixin, TestCase):
         )
         self.assertEqual(resp_act.status_code, status.HTTP_404_NOT_FOUND)
 
+
+class EdicionTicketAPITestCase(ArchivosTemporalesMixin, TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.area = Area.objects.create(nombre="Obras Municipales")
+        self.area2 = Area.objects.create(nombre="Medio Ambiente")
+        self.prioridad = Prioridad.objects.create(nombre="Normal", dias_habiles=5, orden=4)
+        self.urgente = Prioridad.objects.create(nombre="Urgente", dias_habiles=1, orden=1)
+        self.admin = Usuario.objects.create_user(
+            email="admin-edicion@test.cl", password="pass", nombre="Admin",
+            rol=RolUsuario.ADMINISTRADOR,
+        )
+        self.director = Usuario.objects.create_user(
+            email="director-edicion@test.cl", password="pass", nombre="Directora",
+            rol=RolUsuario.DIRECTOR, area=self.area,
+        )
+        self.inspector = Usuario.objects.create_user(
+            email="inspector-edicion@test.cl", password="pass", nombre="Inspectora",
+            rol=RolUsuario.USUARIO_MUNICIPAL, area=self.area,
+        )
+        self.otro_inspector = Usuario.objects.create_user(
+            email="otro-edicion@test.cl", password="pass", nombre="Otro inspector",
+            rol=RolUsuario.USUARIO_MUNICIPAL, area=self.area,
+        )
+        self.inspector_area2 = Usuario.objects.create_user(
+            email="inspector-ambiente@test.cl", password="pass", nombre="Inspectora Ambiente",
+            rol=RolUsuario.USUARIO_MUNICIPAL, area=self.area2,
+        )
+        self.inspector_area2.areas.add(self.area2)
+        self.empresa = Empresa.objects.create(rut="76123456-7", nombre="Constructora Uno")
+        self.contrato = Contrato.objects.create(
+            codigo="CT-2026-001", nombre="Contrato uno", empresa=self.empresa,
+            fecha_inicio=date(2026, 1, 1), fecha_termino=date(2026, 12, 31),
+        )
+        self.usuario_sup = Usuario.objects.create_user(
+            email="sup-edicion@test.cl", password="pass", nombre="Supervisor Uno",
+            rol=RolUsuario.SUPERVISOR_EMPRESA,
+        )
+        self.supervisor = Supervisor.objects.create(
+            usuario=self.usuario_sup, empresa=self.empresa,
+        )
+        self.empresa2 = Empresa.objects.create(rut="76987654-3", nombre="Constructora Dos")
+        self.contrato2 = Contrato.objects.create(
+            codigo="CT-2026-002", nombre="Contrato dos", empresa=self.empresa2,
+            fecha_inicio=date(2026, 1, 1), fecha_termino=date(2026, 12, 31),
+        )
+        self.usuario_sup2 = Usuario.objects.create_user(
+            email="sup-dos-edicion@test.cl", password="pass", nombre="Supervisor Dos",
+            rol=RolUsuario.SUPERVISOR_EMPRESA,
+        )
+        self.supervisor2 = Supervisor.objects.create(
+            usuario=self.usuario_sup2, empresa=self.empresa2,
+        )
+        self.ticket = crear_ticket_servicio(
+            creador=self.inspector,
+            empresa=self.empresa,
+            area=self.area,
+            supervisor=self.supervisor,
+            prioridad=self.prioridad,
+            contrato=self.contrato,
+            descripcion="Observación original",
+            fecha_observacion=date(2026, 10, 5),
+            direccion="Calle Prat 123",
+            sector="Centro",
+        )
+
+    def _payload(self, **cambios):
+        datos = {
+            "empresa_rut": self.empresa.rut,
+            "contrato": self.contrato.codigo,
+            "area": self.area.nombre,
+            "prioridad": self.prioridad.nombre,
+            "fecha_observacion": "2026-10-05",
+            "descripcion": "Observación original",
+            "direccion": "Calle Prat 123",
+            "sector": "Centro",
+            "referencia": "",
+            "latitud": None,
+            "longitud": None,
+        }
+        datos.update(cambios)
+        return datos
+
+    def test_admin_cambia_area_y_responsable_juntos(self):
+        self.client.force_authenticate(user=self.admin)
+        respuesta = self.client.patch(
+            f'/api/tickets/{self.ticket.codigo}/',
+            self._payload(
+                area=self.area2.nombre,
+                responsable_id=self.inspector_area2.id,
+            ),
+            format='json',
+        )
+        self.assertEqual(respuesta.status_code, status.HTTP_200_OK, respuesta.data)
+        self.ticket.refresh_from_db()
+        self.assertEqual(self.ticket.area, self.area2)
+        self.assertEqual(self.ticket.responsable, self.inspector_area2)
+        self.assertTrue(
+            self.ticket.actuaciones.filter(
+                tipo=TipoActuacion.EDICION,
+                contenido__contains='Responsable municipal',
+            ).exists()
+        )
+        self.assertTrue(
+            Notificacion.objects.filter(
+                usuario=self.inspector_area2, ticket=self.ticket,
+                texto__icontains="editado",
+            ).exists()
+        )
+
+        self.client.force_authenticate(user=self.inspector_area2)
+        detalle = self.client.get(f'/api/tickets/{self.ticket.codigo}/').data
+        self.assertTrue(detalle['puede_participar'])
+        self.assertFalse(detalle['puede_editar'])
+        self.assertEqual(
+            self.client.post(
+                f'/api/tickets/{self.ticket.codigo}/actuaciones/',
+                {'tipo': 'COMENTARIO', 'texto': 'Revisión inicial'},
+            ).status_code,
+            status.HTTP_201_CREATED,
+        )
+
+    def test_director_cambia_area_y_responsable(self):
+        self.client.force_authenticate(user=self.director)
+        respuesta = self.client.patch(
+            f'/api/tickets/{self.ticket.codigo}/',
+            self._payload(
+                area=self.area2.nombre,
+                responsable_id=self.inspector_area2.id,
+            ),
+            format='json',
+        )
+        self.assertEqual(respuesta.status_code, status.HTTP_200_OK, respuesta.data)
+        self.ticket.refresh_from_db()
+        self.assertEqual(self.ticket.area, self.area2)
+        self.assertEqual(self.ticket.responsable, self.inspector_area2)
+
+    def test_cambio_de_area_sin_responsable_se_rechaza(self):
+        self.client.force_authenticate(user=self.director)
+        respuesta = self.client.patch(
+            f'/api/tickets/{self.ticket.codigo}/',
+            self._payload(area=self.area2.nombre),
+            format='json',
+        )
+        self.assertEqual(respuesta.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('responsable_id', respuesta.data)
+        self.ticket.refresh_from_db()
+        self.assertEqual(self.ticket.area, self.area)
+
+    def test_no_permite_cambiar_responsable_sin_cambiar_area(self):
+        self.client.force_authenticate(user=self.admin)
+        respuesta = self.client.patch(
+            f'/api/tickets/{self.ticket.codigo}/',
+            self._payload(responsable_id=self.otro_inspector.id),
+            format='json',
+        )
+        self.assertEqual(respuesta.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('responsable_id', respuesta.data)
+        self.ticket.refresh_from_db()
+        self.assertEqual(self.ticket.responsable, self.inspector)
+
+    def test_rechaza_responsable_que_no_es_inspector_del_area_destino(self):
+        self.client.force_authenticate(user=self.admin)
+        respuesta = self.client.patch(
+            f'/api/tickets/{self.ticket.codigo}/',
+            self._payload(
+                area=self.area2.nombre,
+                responsable_id=self.otro_inspector.id,
+            ),
+            format='json',
+        )
+        self.assertEqual(respuesta.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('responsable_id', respuesta.data)
+
+        respuesta = self.client.patch(
+            f'/api/tickets/{self.ticket.codigo}/',
+            self._payload(
+                area=self.area2.nombre,
+                responsable_id=self.admin.id,
+            ),
+            format='json',
+        )
+        self.assertEqual(respuesta.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('responsable_id', respuesta.data)
+
+    def test_creador_edita_empresa_prioridad_y_notifica_a_ambos_equipos(self):
+        self.client.force_authenticate(user=self.inspector)
+
+        respuesta = self.client.patch(
+            f'/api/tickets/{self.ticket.codigo}/',
+            self._payload(
+                empresa_rut=self.empresa2.rut,
+                contrato=self.contrato2.codigo,
+                prioridad=self.urgente.nombre,
+                descripcion="Observación corregida",
+            ),
+            format='json',
+        )
+
+        self.assertEqual(respuesta.status_code, status.HTTP_200_OK, respuesta.data)
+        self.ticket.refresh_from_db()
+        self.assertEqual(self.ticket.empresa, self.empresa2)
+        self.assertEqual(self.ticket.contrato, self.contrato2)
+        self.assertEqual(self.ticket.prioridad, self.urgente)
+        self.assertEqual(self.ticket.plazo_dias_habiles, 1)
+        self.assertEqual(self.ticket.fecha_vencimiento, date(2026, 10, 6))
+        self.assertIsNone(self.ticket.supervisor)
+        self.assertTrue(
+            self.ticket.actuaciones.filter(tipo=TipoActuacion.EDICION).exists()
+        )
+        self.assertTrue(
+            Notificacion.objects.filter(
+                usuario=self.usuario_sup, ticket__isnull=True,
+                contrato=self.contrato, texto__icontains="reasignado",
+            ).exists()
+        )
+        self.assertTrue(
+            Notificacion.objects.filter(
+                usuario=self.usuario_sup2, ticket=self.ticket,
+                texto__icontains="editado",
+            ).exists()
+        )
+        self.client.force_authenticate(user=self.usuario_sup)
+        avisos_antiguos = self.client.get('/api/notificaciones/').data['results']
+        self.assertTrue(any(
+            aviso['ticket'] is None and 'reasignado' in aviso['texto']
+            for aviso in avisos_antiguos
+        ))
+
+    def test_guardar_sin_cambios_no_audita_ni_notifica(self):
+        self.client.force_authenticate(user=self.inspector)
+
+        respuesta = self.client.patch(
+            f'/api/tickets/{self.ticket.codigo}/',
+            self._payload(),
+            format='json',
+        )
+
+        self.assertEqual(respuesta.status_code, status.HTTP_200_OK, respuesta.data)
+        self.assertFalse(
+            self.ticket.actuaciones.filter(tipo=TipoActuacion.EDICION).exists()
+        )
+        self.assertFalse(
+            Notificacion.objects.filter(tipo=TipoActuacion.EDICION).exists()
+        )
+
+    def test_solo_el_creador_puede_editar_dentro_del_plazo(self):
+        self.client.force_authenticate(user=self.otro_inspector)
+
+        respuesta = self.client.patch(
+            f'/api/tickets/{self.ticket.codigo}/',
+            self._payload(descripcion="Intento ajeno"),
+            format='json',
+        )
+
+        self.assertEqual(respuesta.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_plazo_vencido_bloquea_al_creador_pero_no_al_admin(self):
+        Ticket.objects.filter(pk=self.ticket.pk).update(
+            fecha_creacion=timezone.now() - timedelta(minutes=31)
+        )
+        self.client.force_authenticate(user=self.inspector)
+
+        vencido = self.client.patch(
+            f'/api/tickets/{self.ticket.codigo}/',
+            self._payload(descripcion="Fuera de plazo"),
+            format='json',
+        )
+        self.assertEqual(vencido.status_code, status.HTTP_403_FORBIDDEN)
+
+        self.client.force_authenticate(user=self.admin)
+        permitido = self.client.patch(
+            f'/api/tickets/{self.ticket.codigo}/',
+            self._payload(descripcion="Ajuste administrativo"),
+            format='json',
+        )
+        self.assertEqual(permitido.status_code, status.HTTP_200_OK, permitido.data)
+
+    def test_director_edita_sin_limite_de_tiempo(self):
+        Ticket.objects.filter(pk=self.ticket.pk).update(
+            fecha_creacion=timezone.now() - timedelta(minutes=31)
+        )
+        self.client.force_authenticate(user=self.director)
+
+        respuesta = self.client.patch(
+            f'/api/tickets/{self.ticket.codigo}/',
+            self._payload(descripcion="Corrección de dirección"),
+            format='json',
+        )
+
+        self.assertEqual(respuesta.status_code, status.HTTP_200_OK, respuesta.data)
+
+    def test_creador_no_puede_cambiar_fecha_sin_autorizacion(self):
+        self.client.force_authenticate(user=self.inspector)
+
+        respuesta = self.client.patch(
+            f'/api/tickets/{self.ticket.codigo}/',
+            self._payload(fecha_observacion="2026-10-06"),
+            format='json',
+        )
+
+        self.assertEqual(respuesta.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('fecha_observacion', respuesta.data)
+
+    def test_cambio_a_empresa_sin_supervisores_o_contrato_se_rechaza(self):
+        empresa_sin_equipo = Empresa.objects.create(
+            rut="76555555-5", nombre="Constructora Sin Equipo"
+        )
+        Contrato.objects.create(
+            codigo="CT-2026-003", nombre="Contrato sin equipo",
+            empresa=empresa_sin_equipo, fecha_inicio=date(2026, 1, 1),
+            fecha_termino=date(2026, 12, 31),
+        )
+        self.client.force_authenticate(user=self.admin)
+
+        respuesta = self.client.patch(
+            f'/api/tickets/{self.ticket.codigo}/',
+            self._payload(
+                empresa_rut=empresa_sin_equipo.rut,
+                contrato="CT-2026-003",
+            ),
+            format='json',
+        )
+
+        self.assertEqual(respuesta.status_code, status.HTTP_400_BAD_REQUEST)
+        self.ticket.refresh_from_db()
+        self.assertEqual(self.ticket.empresa, self.empresa)
+
+    def test_cambio_del_plazo_global_recalcula_la_ventana_vigente(self):
+        Ticket.objects.filter(pk=self.ticket.pk).update(
+            fecha_creacion=timezone.now() - timedelta(minutes=20)
+        )
+        self.client.force_authenticate(user=self.admin)
+        self.client.patch(
+            '/api/configuracion/', {'minutos_edicion_ticket': 15}, format='json'
+        )
+
+        self.client.force_authenticate(user=self.inspector)
+        bloqueado = self.client.patch(
+            f'/api/tickets/{self.ticket.codigo}/',
+            self._payload(descripcion="Fuera de la nueva ventana"),
+            format='json',
+        )
+        self.assertEqual(bloqueado.status_code, status.HTTP_403_FORBIDDEN)
+
+        self.client.force_authenticate(user=self.admin)
+        self.client.patch(
+            '/api/configuracion/', {'minutos_edicion_ticket': 30}, format='json'
+        )
+        self.client.force_authenticate(user=self.inspector)
+        permitido = self.client.patch(
+            f'/api/tickets/{self.ticket.codigo}/',
+            self._payload(descripcion="Dentro de la nueva ventana"),
+            format='json',
+        )
+        self.assertEqual(permitido.status_code, status.HTTP_200_OK, permitido.data)
+
+    def test_cambio_de_plazo_global_queda_registrado(self):
+        ParametroSistema.objects.create(
+            clave='MINUTOS_EDICION_TICKET', valor='30', descripcion='Plazo de edición'
+        )
+        self.client.force_authenticate(user=self.admin)
+
+        respuesta = self.client.patch(
+            '/api/configuracion/',
+            {'minutos_edicion_ticket': 15},
+            format='json',
+        )
+
+        self.assertEqual(respuesta.status_code, status.HTTP_200_OK)
+        self.assertEqual(ParametroSistema.objects.get(clave='MINUTOS_EDICION_TICKET').valor, '15')
+        self.assertTrue(
+            RegistroConfiguracion.objects.filter(
+                clave='MINUTOS_EDICION_TICKET', valor_anterior='30', valor_nuevo='15',
+                usuario=self.admin,
+            ).exists()
+        )
+        fuera_rango = self.client.patch(
+            '/api/configuracion/',
+            {'minutos_edicion_ticket': 31},
+            format='json',
+        )
+        self.assertEqual(fuera_rango.status_code, status.HTTP_400_BAD_REQUEST)
+
+
+class RecordatoriosTicketsCommandTestCase(TestCase):
+    def setUp(self):
+        self.hoy = timezone.localdate()
+        self.area = Area.objects.create(nombre="Obras Municipales")
+        self.prioridad = Prioridad.objects.create(nombre="Normal", dias_habiles=5)
+        self.empresa = Empresa.objects.create(rut="76123456-7", nombre="Constructora Test SpA")
+        self.admin = Usuario.objects.create_user(
+            email="admin-recordatorios@test.cl",
+            password="password123",
+            nombre="Administradora",
+            rol=RolUsuario.ADMINISTRADOR,
+        )
+
+    def configurar(self, anticipacion=2, repetir=True, frecuencia=1):
+        ParametroSistema.objects.update_or_create(
+            clave="DIAS_ANTICIPACION_TICKET", defaults={"valor": str(anticipacion)},
+        )
+        ParametroSistema.objects.update_or_create(
+            clave="REPETIR_AVISOS_TICKET", defaults={"valor": str(repetir)},
+        )
+        ParametroSistema.objects.update_or_create(
+            clave="FRECUENCIA_RECORDATORIO_DIAS", defaults={"valor": str(frecuencia)},
+        )
+
+    def crear_ticket(self, dias_habiles):
+        return Ticket.objects.create(
+            codigo=f"FIS-{self.hoy.year}-{Ticket.objects.count() + 1:04d}",
+            numero=Ticket.objects.count() + 1,
+            anio=self.hoy.year,
+            empresa=self.empresa,
+            area=self.area,
+            prioridad=self.prioridad,
+            creado_por=self.admin,
+            descripcion="Ticket para recordatorios",
+            plazo_dias_habiles=dias_habiles,
+            fecha_vencimiento=calcular_fecha_vencimiento(self.hoy, dias_habiles),
+        )
+
+    def recordatorios(self, ticket):
+        return TicketActuacion.objects.filter(
+            ticket=ticket, tipo=TipoActuacion.RECORDATORIO,
+        )
+
+    def test_repite_solo_al_cumplir_la_frecuencia_configurada(self):
+        self.configurar(frecuencia=1)
+        ticket = self.crear_ticket(2)
+
+        call_command("emitir_recordatorios")
+        self.assertEqual(self.recordatorios(ticket).count(), 1)
+
+        call_command("emitir_recordatorios")
+        self.assertEqual(self.recordatorios(ticket).count(), 1)
+
+        self.recordatorios(ticket).update(
+            created_at=timezone.localtime() - timedelta(days=1)
+        )
+        self.configurar(frecuencia=2)
+        call_command("emitir_recordatorios")
+        self.assertEqual(self.recordatorios(ticket).count(), 1)
+
+        self.recordatorios(ticket).update(
+            created_at=timezone.localtime() - timedelta(days=2)
+        )
+        call_command("emitir_recordatorios")
+        self.assertEqual(self.recordatorios(ticket).count(), 2)
+
+    def test_sin_repeticion_emite_un_solo_recordatorio(self):
+        self.configurar(repetir=False)
+        ticket = self.crear_ticket(2)
+
+        call_command("emitir_recordatorios")
+        self.assertEqual(self.recordatorios(ticket).count(), 1)
+
+        self.recordatorios(ticket).update(
+            created_at=timezone.localtime() - timedelta(days=10)
+        )
+        call_command("emitir_recordatorios")
+        self.assertEqual(self.recordatorios(ticket).count(), 1)
+
+    def test_respeta_los_dias_de_anticipacion(self):
+        self.configurar(anticipacion=1)
+        ticket = self.crear_ticket(2)
+
+        call_command("emitir_recordatorios")
+        self.assertEqual(self.recordatorios(ticket).count(), 0)

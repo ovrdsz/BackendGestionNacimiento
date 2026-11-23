@@ -1,6 +1,9 @@
+from datetime import timedelta
+
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
-from rest_framework.exceptions import PermissionDenied
+from django.utils import timezone
+from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from usuarios.models import RolUsuario
 from usuarios.acceso import es_administrador, empresa_supervisor_id
@@ -29,10 +32,13 @@ def tickets_visibles(usuario, queryset=None):
         if not empresa_id:
             return qs.none()
         return qs.filter(empresa_id=empresa_id, es_borrador=False)
-    if usuario.rol in (RolUsuario.DIRECTOR, RolUsuario.USUARIO_MUNICIPAL):
-        if not usuario.area_id or not usuario.area.activo:
+    if usuario.rol == RolUsuario.DIRECTOR:
+        return qs.filter(Q(es_borrador=False) | Q(creado_por_id=usuario.pk))
+    if usuario.rol == RolUsuario.USUARIO_MUNICIPAL:
+        ids = [area.pk for area in usuario.areas_activas()]
+        if not ids:
             return qs.none()
-        return qs.filter(area_id=usuario.area_id).filter(
+        return qs.filter(area_id__in=ids).filter(
             Q(es_borrador=False) | Q(creado_por_id=usuario.pk)
         )
     return qs.none()
@@ -41,7 +47,7 @@ def tickets_visibles(usuario, queryset=None):
 def obtener_ticket_visible(usuario, identificador):
     qs = tickets_visibles(usuario).select_related(
         'empresa', 'area', 'supervisor', 'supervisor__usuario',
-        'contrato', 'prioridad', 'creado_por',
+        'contrato', 'prioridad', 'creado_por', 'responsable',
     )
     if str(identificador).isdigit():
         return get_object_or_404(qs, pk=int(identificador))
@@ -57,6 +63,7 @@ def puede_participar(usuario, ticket):
                 RolUsuario.SUPERVISOR_EMPRESA,
             )
             or ticket.creado_por_id == usuario.pk
+            or ticket.responsable_id == usuario.pk
         )
     )
 
@@ -76,15 +83,31 @@ def puede_reabrir_ticket(usuario, ticket):
     )
 
 
+def limite_edicion_ticket(ticket):
+    from configuracion.servicios import minutos_edicion_ticket
+
+    return ticket.fecha_creacion + timedelta(minutes=minutos_edicion_ticket())
+
+
+def puede_editar_ticket(usuario, ticket):
+    if ticket.es_borrador or not puede_participar(usuario, ticket):
+        return False
+    if usuario.rol in (RolUsuario.ADMINISTRADOR, RolUsuario.DIRECTOR):
+        return True
+    if usuario.rol != RolUsuario.USUARIO_MUNICIPAL:
+        return False
+    if ticket.creado_por_id != usuario.pk:
+        return False
+    return timezone.now() <= limite_edicion_ticket(ticket)
+
+
 def acciones_permitidas(usuario, ticket):
     if ticket.es_borrador or not puede_gestionar_ticket(usuario, ticket):
         return []
     acciones = []
     if ticket.estado in (EstadoTicket.RESPONDIDO, EstadoTicket.VENCIDO):
         acciones.append(TipoActuacion.SOLICITUD_SUBSANACION.upper())
-    if ticket.estado in (
-        EstadoTicket.ABIERTO, EstadoTicket.RESPONDIDO, EstadoTicket.REQUIERE_NUEVA_SUBSANACION,
-    ):
+    if ticket.estado == EstadoTicket.RESPONDIDO:
         acciones.append(TipoActuacion.CONFORMIDAD.upper())
     if ticket.estado == EstadoTicket.SUBSANADO_CONFORME and ticket.fecha_subsanado:
         acciones.append(TipoActuacion.CIERRE.upper())
@@ -96,11 +119,25 @@ def acciones_permitidas(usuario, ticket):
 def validar_area_creacion(usuario, area):
     if usuario.rol == RolUsuario.SUPERVISOR_EMPRESA:
         raise PermissionDenied('Los supervisores de empresa no pueden crear tickets.')
-    if not es_administrador(usuario):
-        if not usuario.area_id or not usuario.area.activo:
-            raise PermissionDenied('Solicita al administrador la asignación de un área municipal activa.')
-        if area is None or area.pk != usuario.area_id:
-            raise PermissionDenied('Solo puedes crear tickets de tu área municipal.')
+    if es_administrador(usuario) or usuario.rol == RolUsuario.DIRECTOR:
+        return
+    ids = {area_usuario.pk for area_usuario in usuario.areas_activas()}
+    if not ids:
+        raise PermissionDenied('Solicita al administrador la asignación de un área municipal activa.')
+    if area is None or area.pk not in ids:
+        raise PermissionDenied('Solo puedes crear tickets de tus áreas municipales.')
+
+
+def validar_responsable_ticket(responsable, area):
+    if responsable is None:
+        return
+    if responsable.rol == RolUsuario.SUPERVISOR_EMPRESA:
+        raise ValidationError({'responsable_id': 'El responsable debe ser un usuario municipal.'})
+    if not responsable.is_active:
+        raise ValidationError({'responsable_id': 'El responsable seleccionado está inactivo.'})
+    if responsable.rol == RolUsuario.USUARIO_MUNICIPAL:
+        if area is None or area.pk not in responsable.ids_areas():
+            raise ValidationError({'responsable_id': 'El responsable no está asignado al área del ticket.'})
 
 
 def validar_generacion_enlace(usuario, ticket):

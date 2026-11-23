@@ -30,6 +30,7 @@ from .serializers import (
     TicketListSerializer, UsuarioResumenSerializer,
     TicketDetailSerializer,
     CrearTicketSerializer,
+    EditarTicketSerializer,
     ActuacionSerializer,
     ActuacionRecienteSerializer,
     RegistrarActuacionRequestSerializer,
@@ -41,6 +42,7 @@ from .serializers import (
 )
 from .servicios import (
     crear_ticket_servicio,
+    editar_ticket_servicio,
     registrar_actuacion_servicio,
     generar_enlace_consulta_servicio,
     hoy_en_chile,
@@ -87,7 +89,7 @@ class TicketListCreateView(APIView):
         user = request.user
         queryset = (
             Ticket.objects.select_related(
-                'empresa', 'area', 'supervisor', 'supervisor__usuario', 'contrato', 'prioridad', 'creado_por'
+                'empresa', 'area', 'supervisor', 'supervisor__usuario', 'contrato', 'prioridad', 'creado_por', 'responsable'
             )
             .order_by('-fecha_creacion')
         )
@@ -258,13 +260,22 @@ class TicketListCreateView(APIView):
             area = Area.objects.filter(pk=val['area_id'], activo=True).first()
         elif val.get('area'):
             area = Area.objects.filter(nombre__iexact=val['area'], activo=True).first()
-        elif es_administrador(user):
+        elif es_administrador(user) or user.rol == RolUsuario.DIRECTOR:
             area = Area.objects.filter(activo=True).first()
         else:
             area = user.area
         validar_area_creacion(user, area)
         if area is None:
             return Response({'area': 'Selecciona un área municipal activa válida.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        responsable = None
+        if val.get('responsable_id'):
+            responsable = Usuario.objects.filter(pk=val['responsable_id']).first()
+            if not responsable:
+                return Response(
+                    {'responsable_id': 'Selecciona un responsable municipal válido.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
 
         # 5. Resolver Prioridad
         p_str = val['prioridad'].replace('_', ' ').strip()
@@ -298,6 +309,7 @@ class TicketListCreateView(APIView):
             descripcion=val['descripcion'],
             fecha_observacion=fecha_obs,
             contrato=contrato,
+            responsable=responsable,
             es_borrador=val.get('es_borrador', False),
             direccion=val.get('direccion', ''),
             sector=val.get('sector', ''),
@@ -323,6 +335,45 @@ class TicketDetailView(APIView):
 
         serializer = TicketDetailSerializer(ticket, context={'request': request})
         return Response(serializer.data)
+
+    @extend_schema(
+        summary="Editar los datos de un ticket dentro del plazo permitido",
+        request=EditarTicketSerializer,
+        responses={200: TicketDetailSerializer},
+    )
+    def patch(self, request, codigo):
+        ticket = obtener_ticket_visible(request.user, codigo)
+        serializer = EditarTicketSerializer(data=request.data)
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+        val = serializer.validated_data
+        responsable = None
+        if val.get('responsable_id'):
+            responsable = Usuario.objects.filter(pk=val['responsable_id']).first()
+            if not responsable:
+                return Response(
+                    {'responsable_id': 'Selecciona un responsable municipal válido.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+        ticket = editar_ticket_servicio(
+            ticket=ticket,
+            usuario=request.user,
+            empresa_rut=val.get('empresa_rut', ''),
+            contrato_codigo=val.get('contrato', ''),
+            area_nombre=val.get('area', ''),
+            prioridad_nombre=val.get('prioridad', ''),
+            responsable=responsable,
+            fecha_observacion=val.get('fecha_observacion', ''),
+            descripcion=val.get('descripcion', ''),
+            direccion=val.get('direccion', ''),
+            sector=val.get('sector', ''),
+            referencia_ubicacion=val.get('referencia', ''),
+            latitud=val.get('latitud'),
+            longitud=val.get('longitud'),
+        )
+        return Response(TicketDetailSerializer(ticket, context={'request': request}).data)
 
 
 class TicketActuacionesView(APIView):
@@ -596,7 +647,7 @@ class ReporteTicketsView(APIView):
         user = request.user
         queryset = (
             Ticket.objects.select_related(
-                'empresa', 'area', 'supervisor', 'contrato', 'prioridad', 'creado_por'
+                'empresa', 'area', 'supervisor', 'contrato', 'prioridad', 'creado_por', 'responsable'
             )
             .prefetch_related('adjuntos', 'actuaciones')
             .filter(es_borrador=False)

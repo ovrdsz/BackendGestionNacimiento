@@ -60,6 +60,25 @@ class AuthTests(TestCase):
         self.user.area = Area.objects.create(nombre='Obras Municipales')
         self.user.full_clean()
 
+    def test_lista_inspectores_con_sus_areas(self):
+        from rest_framework.test import APIClient
+
+        obras = Area.objects.create(nombre='Obras Municipales')
+        transito = Area.objects.create(nombre='Tránsito')
+        self.user.areas.set([obras, transito])
+        client = APIClient()
+        client.force_authenticate(user=self.user)
+
+        response = client.get(reverse('auth_inspectores'))
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data), 1)
+        self.assertEqual(response.data[0]['id'], self.user.id)
+        self.assertEqual(
+            set(response.data[0]['areas']),
+            {'Obras Municipales', 'Tránsito'},
+        )
+
     def test_login_credenciales_invalidas(self):
         url = reverse('auth_login')
         response = self.client.post(
