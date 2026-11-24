@@ -25,6 +25,7 @@ from .serializers import (
 from .servicios import (
     dias_anticipacion_contrato,
     dias_anticipacion_ticket,
+    dias_maximos_postergacion,
     frecuencia_avisos_contrato_dias,
     frecuencia_avisos_ticket_dias,
     guardar_parametro,
@@ -43,6 +44,7 @@ CLAVES_CONFIGURACION = {
     'repetir_avisos_ticket': 'REPETIR_AVISOS_TICKET',
     'frecuencia_avisos_ticket_dias': 'FRECUENCIA_RECORDATORIO_DIAS',
     'minutos_edicion_ticket': 'MINUTOS_EDICION_TICKET',
+    'dias_maximos_postergacion': 'DIAS_MAXIMOS_POSTERGACION',
 }
 
 DESCRIPCIONES_CONFIGURACION = {
@@ -54,6 +56,7 @@ DESCRIPCIONES_CONFIGURACION = {
     'repetir_avisos_ticket': 'Repite los avisos de vencimiento de tickets',
     'frecuencia_avisos_ticket_dias': 'Días entre avisos repetidos de vencimiento de tickets',
     'minutos_edicion_ticket': 'Minutos que el creador puede editar un ticket (1 a 30)',
+    'dias_maximos_postergacion': 'Días hábiles máximos para postergar un ticket',
 }
 
 
@@ -67,6 +70,7 @@ def estado_configuracion():
         'repetir_avisos_ticket': repetir_avisos_ticket(),
         'frecuencia_avisos_ticket_dias': frecuencia_avisos_ticket_dias(),
         'minutos_edicion_ticket': minutos_edicion_ticket(),
+        'dias_maximos_postergacion': dias_maximos_postergacion(),
     }
 
 

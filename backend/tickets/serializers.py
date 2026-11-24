@@ -4,6 +4,7 @@ from django.utils import timezone
 from django.db.models import Prefetch
 
 from configuracion.models import Area, Prioridad
+from configuracion.servicios import dias_maximos_postergacion
 from contratos.models import Empresa, Supervisor, Contrato
 from contratos.serializers import ContratoDetailSerializer, SupervisorSerializer
 from usuarios.models import Usuario, RolUsuario
@@ -201,6 +202,7 @@ class TicketListSerializer(serializers.ModelSerializer):
         'descripcion',
         'plazo_dias',
         'fecha_vencimiento',
+        'fecha_vencimiento_original',
         'fecha_creacion',
         'fecha_cierre',
         'direccion',
@@ -261,6 +263,7 @@ class TicketDetailSerializer(TicketListSerializer):
   fotos = serializers.SerializerMethodField()
   adjuntos = serializers.SerializerMethodField()
   actuaciones = serializers.SerializerMethodField()
+  dias_maximos_postergacion = serializers.SerializerMethodField()
 
   class Meta(TicketListSerializer.Meta):
     fields = TicketListSerializer.Meta.fields + [
@@ -271,7 +274,13 @@ class TicketDetailSerializer(TicketListSerializer):
         'fotos',
         'adjuntos',
         'actuaciones',
+        'dias_maximos_postergacion',
     ]
+
+  def get_dias_maximos_postergacion(self, obj) -> int:
+    if '_dias_maximos_postergacion' not in self.context:
+      self.context['_dias_maximos_postergacion'] = dias_maximos_postergacion()
+    return self.context['_dias_maximos_postergacion']
 
   def get_puede_participar(self, obj) -> bool:
     request = self.context.get('request')
@@ -342,6 +351,7 @@ class RegistrarActuacionRequestSerializer(serializers.Serializer):
   tipo = serializers.CharField(required=False, help_text="RESPUESTA, COMENTARIO, SOLICITUD_SUBSANACION, etc.")
   texto = serializers.CharField(required=False, allow_blank=True, default='', max_length=MAX_TEXTO_LARGO)
   fotos = serializers.ListField(child=serializers.FileField(), required=False)
+  dias_postergacion = serializers.IntegerField(required=False, allow_null=True)
 
 
 class ComentarioAccionRequestSerializer(serializers.Serializer):

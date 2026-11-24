@@ -218,35 +218,41 @@ class Command(BaseCommand):
             "cerrador": cerrador,
             "supervisores": {
                 "76.123.456-7": self._preparar_supervisor(
-                    "patricia.munoz@losandes.cl",
+                    "losandes@nacimiento.cl",
                     "Patricia Muñoz",
-                    "76.123.456-7",
                 ),
                 "78.456.789-0": self._preparar_supervisor(
-                    "carlos.herrera@pavimentosurbanos.cl",
+                    "pavimentos@nacimiento.cl",
                     "Carlos Herrera",
-                    "78.456.789-0",
                 ),
                 "77.890.123-4": self._preparar_supervisor(
-                    "andrea.rojas@verdesur.cl",
+                    "verdesur@nacimiento.cl",
                     "Andrea Rojas",
-                    "77.890.123-4",
                 ),
                 "79.567.890-1": self._preparar_supervisor(
-                    "felipe.contreras@mvcentro.cl",
+                    "mvcentro@nacimiento.cl",
                     "Felipe Contreras",
-                    "79.567.890-1",
                 ),
             },
         }
 
-    def _preparar_supervisor(self, email, nombre, empresas_rut):
+    def _preparar_supervisor(self, email, nombre):
         usuario = self._usuario_existente(email)
-        if usuario is None or usuario.rol != RolUsuario.SUPERVISOR_EMPRESA or not usuario.is_active:
-            email_respaldo = f"demo.supervisor.{empresas_rut.replace('.', '').replace('-', '')}@nacimiento.cl"
+        if usuario is None:
+            usuario = self._crear_usuario_si_falta(
+                email,
+                "demo1234",
+                nombre=nombre,
+                rut=None,
+                rol=RolUsuario.SUPERVISOR_EMPRESA,
+                puede_dar_conformidad=False,
+                puede_reabrir=False,
+            )
+        elif usuario.rol != RolUsuario.SUPERVISOR_EMPRESA or not usuario.is_active:
+            email_respaldo = f"demo.{email.split('@')[0]}@nacimiento.cl"
             usuario = self._crear_usuario_si_falta(
                 email_respaldo,
-                "supervisor1234",
+                "demo1234",
                 nombre=nombre,
                 rut=None,
                 rol=RolUsuario.SUPERVISOR_EMPRESA,

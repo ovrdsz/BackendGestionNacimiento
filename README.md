@@ -81,8 +81,10 @@ El comando `poblar_datos_iniciales` crea estas cuentas si no existen. Si ya exis
 | **Director Municipal** | `director.obras@nacimiento.cl` | `director1234` | Visar conformidad técnica, cerrar tickets y generar enlaces |
 | **Usuario municipal** | `carolina.vega@nacimiento.cl` | `carolina1234` | Crear observaciones y visar conformidad |
 | **Usuario municipal** | `jorge.paredes@nacimiento.cl` | `jorge1234` | Crear observaciones de fiscalización en terreno |
-| **Supervisor Contratista** | `patricia.munoz@losandes.cl` | `supervisor1234` | Constructora Los Andes: responder observaciones y adjuntar evidencias |
-| **Supervisor Contratista** | `carlos.herrera@pavimentosurbanos.cl` | `supervisor1234` | Pavimentos Urbanos |
+| **Supervisor Contratista** | `losandes@nacimiento.cl` | `demo1234` | Constructora Los Andes: responder observaciones y adjuntar evidencias |
+| **Supervisor Contratista** | `pavimentos@nacimiento.cl` | `demo1234` | Pavimentos Urbanos |
+| **Supervisor Contratista** | `verdesur@nacimiento.cl` | `demo1234` | Servicios Integrales Verde Sur |
+| **Supervisor Contratista** | `mvcentro@nacimiento.cl` | `demo1234` | Mantención Vial del Centro |
 
 ---
 

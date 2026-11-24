@@ -72,3 +72,27 @@ def repetir_avisos_ticket():
 def frecuencia_avisos_ticket_dias():
     # clave heredada de la versión anterior del proyecto
     return parametro_entero('FRECUENCIA_RECORDATORIO_DIAS', 1)
+
+
+def dias_plazo_mayor():
+    """Plazo más largo configurado entre las prioridades activas."""
+    from .models import Prioridad
+
+    return (
+        Prioridad.objects.filter(activo=True)
+        .order_by('-dias_habiles')
+        .values_list('dias_habiles', flat=True)
+        .first()
+        or 1
+    )
+
+
+def dias_maximos_postergacion():
+    """Tope de días hábiles que el admin permite postergar un ticket."""
+    maximo = dias_plazo_mayor()
+    return parametro_entero(
+        'DIAS_MAXIMOS_POSTERGACION',
+        maximo,
+        minimo=1,
+        maximo=maximo,
+    )

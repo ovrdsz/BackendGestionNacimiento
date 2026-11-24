@@ -360,6 +360,29 @@ class ConfiguracionAvisosTicketAPITestCase(APITestCase):
         )
         self.assertEqual(invalida.status_code, status.HTTP_400_BAD_REQUEST)
 
+    def test_dias_maximos_postergacion_no_supera_el_plazo_mayor(self):
+        Prioridad.objects.create(nombre='Urgente', dias_habiles=1, orden=1)
+        Prioridad.objects.create(nombre='Normal', dias_habiles=10, orden=4)
+
+        inicial = self.client.get('/api/configuracion/')
+        self.assertEqual(inicial.data['dias_maximos_postergacion'], 10)
+
+        guardada = self.client.patch(
+            '/api/configuracion/',
+            {'dias_maximos_postergacion': 7},
+            format='json',
+        )
+        self.assertEqual(guardada.status_code, status.HTTP_200_OK)
+        self.assertEqual(guardada.data['dias_maximos_postergacion'], 7)
+
+        invalida = self.client.patch(
+            '/api/configuracion/',
+            {'dias_maximos_postergacion': 11},
+            format='json',
+        )
+        self.assertEqual(invalida.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('dias_maximos_postergacion', invalida.data)
+
 
 class DatosInicialesAreasTestCase(TestCase):
     def test_datos_iniciales_conservan_usuarios_sin_sobrescribir_asignaciones(self):
@@ -380,6 +403,16 @@ class DatosInicialesAreasTestCase(TestCase):
         self.assertFalse(Usuario.objects.filter(
             rol=RolUsuario.SUPERVISOR_EMPRESA, area__isnull=False,
         ).exists())
+        creados = {
+            'losandes@nacimiento.cl': '76.123.456-7',
+            'pavimentos@nacimiento.cl': '78.456.789-0',
+            'verdesur@nacimiento.cl': '77.890.123-4',
+            'mvcentro@nacimiento.cl': '79.567.890-1',
+        }
+        for correo, rut in creados.items():
+            supervisor = Supervisor.objects.get(usuario__email=correo)
+            self.assertEqual(supervisor.empresa.rut, rut)
+            self.assertTrue(supervisor.usuario.check_password('demo1234'))
 
 
 class PoblarDatosInicialesTestCase(TestCase):

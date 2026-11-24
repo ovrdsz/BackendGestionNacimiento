@@ -149,6 +149,12 @@ class Ticket(models.Model):
         db_index=True,
         verbose_name='Fecha de vencimiento',
     )
+    fecha_vencimiento_original = models.DateField(
+        null=True,
+        blank=True,
+        verbose_name='Fecha de vencimiento original',
+        help_text='Se conserva al postergar el plazo del ticket',
+    )
 
     # Ubicación y Georreferenciación
     origen_ubicacion = models.CharField(

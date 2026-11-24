@@ -437,6 +437,7 @@ class TicketActuacionesView(APIView):
             tipo=tipo,
             texto=texto,
             archivos=archivos,
+            dias_postergacion=request.data.get('dias_postergacion'),
         )
 
         serializer = ActuacionSerializer(actuacion, context={'request': request})

@@ -6,6 +6,7 @@ from contratos.models import Empresa, Supervisor
 from usuarios.models import RolUsuario, Usuario, validar_areas_usuario
 from usuarios.serializers import AreaResumenSerializer
 from .models import Area, Prioridad, ParametroSistema, DestinatarioNotificacion
+from .servicios import dias_plazo_mayor
 
 
 class ConfiguracionSistemaSerializer(serializers.Serializer):
@@ -17,10 +18,21 @@ class ConfiguracionSistemaSerializer(serializers.Serializer):
     repetir_avisos_ticket = serializers.BooleanField(required=False)
     frecuencia_avisos_ticket_dias = serializers.IntegerField(min_value=1, max_value=365, required=False)
     minutos_edicion_ticket = serializers.IntegerField(min_value=1, max_value=30, required=False)
+    dias_maximos_postergacion = serializers.IntegerField(min_value=1, required=False)
 
     def validate(self, attrs):
         if not attrs:
             raise serializers.ValidationError('Envía al menos un parámetro de configuración.')
+
+        if 'dias_maximos_postergacion' in attrs:
+            maximo = dias_plazo_mayor()
+            if attrs['dias_maximos_postergacion'] > maximo:
+                raise serializers.ValidationError({
+                    'dias_maximos_postergacion': (
+                        f'El máximo no puede superar el plazo más largo '
+                        f'({maximo} días hábiles).'
+                    )
+                })
         return attrs
 
 

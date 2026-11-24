@@ -175,6 +175,125 @@ class ServiciosTicketsTestCase(ArchivosTemporalesMixin, TestCase):
         self.assertEqual(ticket.estado, EstadoTicket.RESPONDIDO)
         self.assertEqual(act.estado_nuevo, EstadoTicket.RESPONDIDO)
 
+    def _ticket_respondido(self, fecha_observacion=None):
+        ticket = crear_ticket_servicio(
+            creador=self.inspector,
+            empresa=self.empresa,
+            area=self.area,
+            supervisor=self.supervisor,
+            prioridad=self.prioridad_5d,
+            descripcion="Observación inicial",
+            fecha_observacion=fecha_observacion or hoy_en_chile(),
+        )
+        registrar_actuacion_servicio(
+            ticket=ticket,
+            usuario=self.usuario_sup,
+            tipo="respuesta",
+            texto="Se instaló la señalética requerida",
+        )
+        ticket.refresh_from_db()
+        return ticket
+
+    def test_solicitud_subsanacion_en_ticket_vencido_exige_nuevo_plazo(self):
+        ticket = self._ticket_respondido(hoy_en_chile() - timedelta(days=10))
+
+        with self.assertRaises(ValidationError) as contexto:
+            registrar_actuacion_servicio(
+                ticket=ticket,
+                usuario=self.inspector,
+                tipo="solicitud_subsanacion",
+                texto="Falta reponer la señalética retirada.",
+            )
+
+        self.assertIn('dias_postergacion', contexto.exception.detail)
+        ticket.refresh_from_db()
+        self.assertEqual(ticket.estado, EstadoTicket.RESPONDIDO)
+
+    def test_solicitud_subsanacion_en_ticket_vencido_actualiza_plazo(self):
+        ticket = self._ticket_respondido(hoy_en_chile() - timedelta(days=10))
+        vencimiento_anterior = ticket.fecha_vencimiento
+        hoy = hoy_en_chile()
+
+        actuacion = registrar_actuacion_servicio(
+            ticket=ticket,
+            usuario=self.inspector,
+            tipo="solicitud_subsanacion",
+            texto="Falta reponer la señalética retirada.",
+            dias_postergacion=3,
+        )
+
+        ticket.refresh_from_db()
+        self.assertEqual(ticket.estado, EstadoTicket.REQUIERE_NUEVA_SUBSANACION)
+        self.assertEqual(ticket.fecha_vencimiento_original, vencimiento_anterior)
+        self.assertEqual(
+            ticket.fecha_vencimiento,
+            calcular_fecha_vencimiento(hoy, 3),
+        )
+        self.assertIn('Plazo extendido: 3 días hábiles', actuacion.contenido)
+        self.assertIn('Nuevo vencimiento', actuacion.contenido)
+
+    def test_solicitud_subsanacion_sin_vencer_puede_omitir_plazo(self):
+        ticket = self._ticket_respondido()
+        vencimiento_anterior = ticket.fecha_vencimiento
+
+        registrar_actuacion_servicio(
+            ticket=ticket,
+            usuario=self.inspector,
+            tipo="solicitud_subsanacion",
+            texto="Aún falta la documentación de respaldo.",
+        )
+
+        ticket.refresh_from_db()
+        self.assertEqual(ticket.estado, EstadoTicket.REQUIERE_NUEVA_SUBSANACION)
+        self.assertEqual(ticket.fecha_vencimiento, vencimiento_anterior)
+        self.assertIsNone(ticket.fecha_vencimiento_original)
+
+    def test_postergacion_respeta_el_maximo_de_dias(self):
+        ticket = self._ticket_respondido(hoy_en_chile() - timedelta(days=10))
+
+        with self.assertRaises(ValidationError) as contexto:
+            registrar_actuacion_servicio(
+                ticket=ticket,
+                usuario=self.inspector,
+                tipo="solicitud_subsanacion",
+                texto="Falta reponer la señalética.",
+                dias_postergacion=self.prioridad_5d.dias_habiles + 1,
+            )
+
+        self.assertIn('dias_postergacion', contexto.exception.detail)
+
+    def test_postergaciones_sucesivas_conservan_la_fecha_original(self):
+        ticket = self._ticket_respondido(hoy_en_chile() - timedelta(days=10))
+        original = ticket.fecha_vencimiento
+
+        registrar_actuacion_servicio(
+            ticket=ticket,
+            usuario=self.inspector,
+            tipo="solicitud_subsanacion",
+            texto="Primera revisión incompleta.",
+            dias_postergacion=2,
+        )
+        registrar_actuacion_servicio(
+            ticket=ticket,
+            usuario=self.usuario_sup,
+            tipo="respuesta",
+            texto="Se corrigió lo indicado.",
+        )
+        registrar_actuacion_servicio(
+            ticket=ticket,
+            usuario=self.inspector,
+            tipo="solicitud_subsanacion",
+            texto="Falta un antecedente.",
+            dias_postergacion=5,
+        )
+
+        ticket.refresh_from_db()
+        self.assertEqual(ticket.fecha_vencimiento_original, original)
+        self.assertEqual(
+            ticket.fecha_vencimiento,
+            calcular_fecha_vencimiento(hoy_en_chile(), 5),
+        )
+
     def test_supervisor_no_puede_dar_conformidad_ni_cerrar(self):
         ticket = crear_ticket_servicio(
             creador=self.inspector,
@@ -611,6 +730,57 @@ class APITicketsTestCase(ArchivosTemporalesMixin, TestCase):
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.ticket.refresh_from_db()
         self.assertEqual(self.ticket.estado, EstadoTicket.RESPONDIDO)
+
+    def test_solicitud_subsanacion_api_posterga_ticket_vencido(self):
+        Ticket.objects.filter(pk=self.ticket.pk).update(
+            fecha_vencimiento=hoy_en_chile() - timedelta(days=1),
+        )
+        self.ticket.refresh_from_db()
+        vencimiento_anterior = self.ticket.fecha_vencimiento
+        self.client.force_authenticate(user=self.usuario_sup)
+        self.client.post(
+            f'/api/tickets/{self.ticket.codigo}/actuaciones/',
+            {"tipo": "RESPUESTA", "texto": "Se ejecutaron las obras."},
+        )
+
+        self.client.force_authenticate(user=self.admin)
+        respuesta = self.client.post(
+            f'/api/tickets/{self.ticket.codigo}/actuaciones/',
+            {
+                "tipo": "SOLICITUD_SUBSANACION",
+                "texto": "Falta reponer la señalética.",
+                "dias_postergacion": 3,
+            },
+        )
+
+        self.assertEqual(respuesta.status_code, status.HTTP_201_CREATED)
+        self.ticket.refresh_from_db()
+        self.assertEqual(self.ticket.estado, EstadoTicket.REQUIERE_NUEVA_SUBSANACION)
+        self.assertEqual(self.ticket.fecha_vencimiento_original, vencimiento_anterior)
+        self.assertEqual(
+            self.ticket.fecha_vencimiento,
+            calcular_fecha_vencimiento(hoy_en_chile(), 3),
+        )
+        self.assertIn('Plazo extendido: 3 días hábiles', respuesta.data['texto'])
+
+    def test_solicitud_subsanacion_api_rechaza_vencido_sin_plazo(self):
+        Ticket.objects.filter(pk=self.ticket.pk).update(
+            fecha_vencimiento=hoy_en_chile() - timedelta(days=1),
+        )
+        self.client.force_authenticate(user=self.usuario_sup)
+        self.client.post(
+            f'/api/tickets/{self.ticket.codigo}/actuaciones/',
+            {"tipo": "RESPUESTA", "texto": "Se ejecutaron las obras."},
+        )
+
+        self.client.force_authenticate(user=self.admin)
+        respuesta = self.client.post(
+            f'/api/tickets/{self.ticket.codigo}/actuaciones/',
+            {"tipo": "SOLICITUD_SUBSANACION", "texto": "Falta reponer la señalética."},
+        )
+
+        self.assertEqual(respuesta.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('dias_postergacion', respuesta.data)
 
     def test_actuacion_rechaza_texto_demasiado_largo(self):
         self.client.force_authenticate(user=self.usuario_sup)

@@ -10,7 +10,10 @@ from django.utils import timezone
 from rest_framework.exceptions import ValidationError, PermissionDenied
 
 from configuracion.models import Prioridad, Area, DestinatarioNotificacion
-from configuracion.servicios import puede_modificar_fecha_observacion
+from configuracion.servicios import (
+    dias_maximos_postergacion,
+    puede_modificar_fecha_observacion,
+)
 from contratos.models import Empresa, Supervisor, Contrato
 from usuarios.models import Usuario, RolUsuario
 from .models import (
@@ -96,6 +99,24 @@ def calcular_dias_restantes(fecha_vencimiento: date, base: Optional[date] = None
         return contar_dias_habiles(base, fecha_vencimiento)
     else:
         return -contar_dias_habiles(fecha_vencimiento, base)
+
+
+def _normalizar_dias_postergacion(valor) -> Optional[int]:
+    """Valida el plazo extra que se otorga al solicitar nueva subsanación."""
+    if valor in (None, ''):
+        return None
+    try:
+        dias = int(valor)
+    except (TypeError, ValueError):
+        raise ValidationError({
+            'dias_postergacion': 'El plazo debe ser un número entero de días hábiles.'
+        })
+    maximo = dias_maximos_postergacion()
+    if dias < 1 or dias > maximo:
+        raise ValidationError({
+            'dias_postergacion': f'El plazo debe estar entre 1 y {maximo} días hábiles.'
+        })
+    return dias
 
 
 @transaction.atomic
@@ -568,6 +589,7 @@ def registrar_actuacion_servicio(
     tipo: str,
     texto: str = "",
     archivos: Optional[List] = None,
+    dias_postergacion: Optional[int] = None,
 ) -> TicketActuacion:
     """
     Registra una actuación en la bitácora del ticket (comentario, respuesta, conformidad, cierre, etc.)
@@ -618,6 +640,12 @@ def registrar_actuacion_servicio(
     if ticket.es_borrador and tipo_db not in (TipoActuacion.COMENTARIO, TipoActuacion.OBSERVACION):
         raise ValidationError('El borrador debe publicarse antes de cambiar su estado.')
 
+    dias_postergacion = (
+        _normalizar_dias_postergacion(dias_postergacion)
+        if tipo_db == TipoActuacion.SOLICITUD_SUBSANACION
+        else None
+    )
+
     estado_anterior = ticket.estado
     estado_nuevo = estado_anterior
 
@@ -645,6 +673,39 @@ def registrar_actuacion_servicio(
 
     # Se valida también si la solicitud intenta repetir el estado actual.
     validar_transicion_estado(ticket, estado_nuevo, usuario, tipo_db)
+
+    cambio_vencimiento = False
+    if tipo_db == TipoActuacion.SOLICITUD_SUBSANACION:
+        hoy = hoy_en_chile()
+        if dias_postergacion is None and ticket.fecha_vencimiento < hoy:
+            raise ValidationError({
+                'dias_postergacion': (
+                    'El ticket está vencido: debes indicar un nuevo plazo en días hábiles.'
+                )
+            })
+        if dias_postergacion is not None:
+            nueva_fecha = calcular_fecha_vencimiento(hoy, dias_postergacion)
+            if nueva_fecha <= ticket.fecha_vencimiento:
+                raise ValidationError({
+                    'dias_postergacion': (
+                        'El nuevo plazo debe ser posterior al vencimiento actual '
+                        f'({ticket.fecha_vencimiento.strftime("%d-%m-%Y")}).'
+                    )
+                })
+            fecha_anterior = ticket.fecha_vencimiento
+            ticket.fecha_vencimiento_original = (
+                ticket.fecha_vencimiento_original or fecha_anterior
+            )
+            ticket.fecha_vencimiento = nueva_fecha
+            cambio_vencimiento = True
+            unidad = 'día hábil' if dias_postergacion == 1 else 'días hábiles'
+            detalle_plazo = (
+                f'Plazo extendido: {dias_postergacion} {unidad} desde la fecha de la solicitud. '
+                f'Vencimiento anterior: {fecha_anterior.strftime("%d-%m-%Y")}. '
+                f'Nuevo vencimiento: {nueva_fecha.strftime("%d-%m-%Y")}.'
+            )
+            texto = f'{texto}\n\n{detalle_plazo}' if texto.strip() else detalle_plazo
+
     if tipo_db == TipoActuacion.CONFORMIDAD:
         ticket.fecha_subsanado = timezone.now()
         ticket.subsanado_por = usuario
@@ -659,7 +720,7 @@ def registrar_actuacion_servicio(
         ticket.cerrado_por = None
         ticket.comentario_cierre = None
 
-    if estado_nuevo != estado_anterior:
+    if estado_nuevo != estado_anterior or cambio_vencimiento:
         ticket.estado = estado_nuevo
         ticket.save()
 
