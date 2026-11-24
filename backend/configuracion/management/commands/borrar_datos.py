@@ -8,6 +8,7 @@ from django.db import transaction
 
 from configuracion.models import DestinatarioNotificacion
 from contratos.models import Contrato, Empresa, OrdenCompra, Supervisor
+from auditoria.models import RegistroAuditoria
 from tickets.models import BorradorTicket, Ticket
 from usuarios.models import RolUsuario, Usuario
 
@@ -48,6 +49,9 @@ class Command(BaseCommand):
 
             self.stdout.write("Borrando destinatarios de notificación...")
             DestinatarioNotificacion.objects.all().delete()
+
+            self.stdout.write("Borrando registros de auditoría...")
+            RegistroAuditoria.objects.all().delete()
 
             self.stdout.write("Borrando usuarios...")
             Usuario.objects.all().delete()

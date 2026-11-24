@@ -3,6 +3,7 @@ from .views import (
     SupervisoresRespuestaListView,
     TicketListCreateView,
     TicketDetailView,
+    RegistrarVistaTicketView,
     TicketActuacionesView,
     ConformidadTicketView,
     CerrarTicketView,
@@ -55,6 +56,7 @@ urlpatterns = [
     # Tickets y Actuaciones
     path('tickets/', TicketListCreateView.as_view(), name='ticket-list-create'),
     path('tickets/<str:codigo>/', TicketDetailView.as_view(), name='ticket-detail'),
+    path('tickets/<str:codigo>/visto/', RegistrarVistaTicketView.as_view(), name='ticket-visto'),
     path('tickets/<str:codigo>/actuaciones/', TicketActuacionesView.as_view(), name='ticket-actuaciones'),
     path('tickets/<str:codigo>/conformidad/', ConformidadTicketView.as_view(), name='ticket-conformidad'),
     path('tickets/<str:codigo>/conformity/', ConformidadTicketView.as_view(), name='ticket-conformity-alias'),

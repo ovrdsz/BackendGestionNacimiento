@@ -14,6 +14,8 @@ from configuracion.models import Area, Prioridad
 from contratos.acceso import contratos_visibles
 from contratos.models import Empresa, Contrato
 from usuarios.models import RolUsuario, Usuario
+from auditoria.models import AccionAuditoria
+from auditoria.servicios import registrar_actividad, registrar_apertura_ticket
 from .models import (
     Ticket,
     TicketActuacion,
@@ -320,6 +322,16 @@ class TicketListCreateView(APIView):
         )
 
         resp_serializer = TicketDetailSerializer(ticket, context={'request': request})
+        registrar_actividad(
+            user,
+            AccionAuditoria.CREAR_TICKET,
+            entidad='Ticket',
+            entidad_id=ticket.codigo,
+            detalle='Creación de borrador' if ticket.es_borrador else 'Creación de ticket',
+            metodo='POST',
+            ruta=request.path,
+            estado_http=201,
+        )
         return Response(resp_serializer.data, status=status.HTTP_201_CREATED)
 
 
@@ -374,6 +386,21 @@ class TicketDetailView(APIView):
             longitud=val.get('longitud'),
         )
         return Response(TicketDetailSerializer(ticket, context={'request': request}).data)
+
+
+class RegistrarVistaTicketView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        summary='Registrar la apertura del ticket',
+        description='Registra una apertura real del detalle para la auditoría.',
+        request=None,
+        responses={204: None},
+    )
+    def post(self, request, codigo):
+        ticket = obtener_ticket_visible(request.user, codigo)
+        registrar_apertura_ticket(request.user, ticket, ruta=request.path)
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class TicketActuacionesView(APIView):
@@ -567,6 +594,16 @@ class ConsultaPublicaTicketView(APIView):
             enlace.activo = False
             enlace.save(update_fields=['activo'])
 
+        registrar_actividad(
+            None,
+            AccionAuditoria.VER_TICKET_PUBLICO,
+            entidad='Ticket',
+            entidad_id=ticket.codigo,
+            detalle='Acceso mediante enlace de consulta pública',
+            metodo='GET',
+            ruta='/api/consulta/<token>/',
+            estado_http=200,
+        )
         return Response(datos, status=status.HTTP_200_OK)
 
 

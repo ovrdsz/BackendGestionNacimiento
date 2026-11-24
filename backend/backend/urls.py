@@ -12,6 +12,7 @@ api_urlpatterns = [
     path('', include('configuracion.urls')),
     path('', include('contratos.urls')),
     path('', include('tickets.urls')),
+    path('', include('auditoria.urls')),
 ]
 
 urlpatterns = [

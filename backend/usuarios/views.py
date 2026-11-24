@@ -6,6 +6,8 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.tokens import RefreshToken
 
+from auditoria.models import AccionAuditoria
+from auditoria.servicios import registrar_actividad
 from .acceso import es_administrador
 from .models import RolUsuario, Usuario
 from .serializers import LoginSerializer, UsuarioSerializer
@@ -62,6 +64,16 @@ class LoginView(APIView):
         refresh = RefreshToken.for_user(user)
         user_data = UsuarioSerializer(user).data
         user_data["rol"] = user_data.pop("rol_frontend", "MUNICIPAL")
+
+        registrar_actividad(
+            user,
+            AccionAuditoria.INICIO_SESION,
+            entidad='Sesión',
+            detalle='Inicio de sesión exitoso',
+            metodo='POST',
+            ruta=request.path,
+            estado_http=200,
+        )
 
         return Response(
             {
@@ -124,4 +136,13 @@ class LogoutView(APIView):
         responses={200: OpenApiResponse(description="Sesión cerrada correctamente.")},
     )
     def post(self, request):
+        registrar_actividad(
+            request.user,
+            AccionAuditoria.CIERRE_SESION,
+            entidad='Sesión',
+            detalle='Cierre de sesión',
+            metodo='POST',
+            ruta=request.path,
+            estado_http=200,
+        )
         return Response({"detail": "Sesión cerrada correctamente."})
