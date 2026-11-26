@@ -3,10 +3,25 @@ from copy import copy
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
 from rest_framework import serializers
+from usuarios.models import Usuario
+from usuarios.rut import normalizar_rut
 from .models import Empresa, Supervisor, Contrato, OrdenCompra, EstadoOrdenCompra
 
 
 class EmpresaSerializer(serializers.ModelSerializer):
+    def validate_rut(self, value):
+        rut = normalizar_rut(value)
+        qs = Empresa.objects.filter(rut=rut)
+        if self.instance:
+            qs = qs.exclude(pk=self.instance.pk)
+        if qs.exists():
+            raise serializers.ValidationError("Este RUT ya está registrado.")
+        if Usuario.objects.filter(rut=rut).exists():
+            raise serializers.ValidationError(
+                "Este RUT ya está registrado como usuario."
+            )
+        return rut
+
     class Meta:
         model = Empresa
         fields = [

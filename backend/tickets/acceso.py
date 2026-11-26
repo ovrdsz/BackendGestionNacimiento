@@ -79,7 +79,9 @@ def puede_gestionar_ticket(usuario, ticket):
 
 def puede_reabrir_ticket(usuario, ticket):
     return puede_gestionar_ticket(usuario, ticket) and (
-        es_administrador(usuario) or usuario.puede_reabrir
+        es_administrador(usuario)
+        or usuario.rol == RolUsuario.DIRECTOR
+        or usuario.puede_reabrir
     )
 
 
@@ -92,7 +94,12 @@ def limite_edicion_ticket(ticket):
 def puede_editar_ticket(usuario, ticket):
     if ticket.es_borrador or not puede_participar(usuario, ticket):
         return False
-    if usuario.rol in (RolUsuario.ADMINISTRADOR, RolUsuario.DIRECTOR):
+    if usuario.rol == RolUsuario.ADMINISTRADOR:
+        return True
+    # El administrador conserva la edición por emergencia; el resto no edita estados finales.
+    if ticket.estado in (EstadoTicket.SUBSANADO_CONFORME, EstadoTicket.CERRADO):
+        return False
+    if usuario.rol == RolUsuario.DIRECTOR:
         return True
     if usuario.rol != RolUsuario.USUARIO_MUNICIPAL:
         return False
@@ -105,7 +112,9 @@ def acciones_permitidas(usuario, ticket):
     if ticket.es_borrador or not puede_gestionar_ticket(usuario, ticket):
         return []
     acciones = []
-    if ticket.estado in (EstadoTicket.RESPONDIDO, EstadoTicket.VENCIDO):
+    if ticket.estado in (
+        EstadoTicket.RESPONDIDO, EstadoTicket.VENCIDO, EstadoTicket.SUBSANADO_CONFORME,
+    ):
         acciones.append(TipoActuacion.SOLICITUD_SUBSANACION.upper())
     if ticket.estado == EstadoTicket.RESPONDIDO:
         acciones.append(TipoActuacion.CONFORMIDAD.upper())

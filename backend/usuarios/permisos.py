@@ -1,12 +1,23 @@
 from rest_framework.permissions import BasePermission, SAFE_METHODS
 
-from .acceso import es_administrador
+from .acceso import es_administrador, es_director
 
 
 class EsAdministradorMunicipal(BasePermission):
     def has_permission(self, request, view):
         usuario = request.user
         return bool(usuario and usuario.is_authenticated and usuario.is_active and es_administrador(usuario))
+
+
+class EsAdministradorODirector(BasePermission):
+    def has_permission(self, request, view):
+        usuario = request.user
+        return bool(
+            usuario
+            and usuario.is_authenticated
+            and usuario.is_active
+            and (es_administrador(usuario) or es_director(usuario))
+        )
 
 
 class LecturaAutenticadaOAdministrador(EsAdministradorMunicipal):

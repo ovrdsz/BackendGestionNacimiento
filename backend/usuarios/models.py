@@ -108,6 +108,12 @@ class Usuario(AbstractBaseUser, PermissionsMixin):
     def __str__(self):
         return f"{self.nombre} ({self.get_rol_display()}) - {self.email}"
 
+    def save(self, *args, **kwargs):
+        from .rut import normalizar_rut
+        if self.rut:
+            self.rut = normalizar_rut(self.rut)
+        super().save(*args, **kwargs)
+
     def clean(self):
         super().clean()
         areas = list(self.areas.all()) if self.pk else []

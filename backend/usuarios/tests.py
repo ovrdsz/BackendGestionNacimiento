@@ -101,3 +101,46 @@ class AuthTests(TestCase):
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
         self.assertIn('inactiva', response.data['error'])
 
+
+class PanelTecnicoTests(TestCase):
+    def test_director_staff_no_puede_administrar_cuentas_en_django_admin(self):
+        from django.contrib import admin
+        from django.test import RequestFactory
+
+        from usuarios.admin import UsuarioAdmin
+
+        director = Usuario.objects.create_user(
+            email='director@test.cl',
+            password='password123',
+            nombre='Directora',
+            rol=RolUsuario.DIRECTOR,
+            is_staff=True,
+        )
+        request = RequestFactory().get('/admin/')
+        request.user = director
+        modelo = UsuarioAdmin(Usuario, admin.site)
+
+        self.assertFalse(modelo.has_view_permission(request))
+        self.assertFalse(modelo.has_change_permission(request, director))
+
+    def test_administrador_si_puede_administrar_cuentas_en_django_admin(self):
+        from django.contrib import admin
+        from django.test import RequestFactory
+
+        from usuarios.admin import UsuarioAdmin
+
+        administrador = Usuario.objects.create_user(
+            email='administrador@test.cl',
+            password='password123',
+            nombre='Administrador',
+            rol=RolUsuario.ADMINISTRADOR,
+            is_staff=True,
+            is_superuser=True,
+        )
+        request = RequestFactory().get('/admin/')
+        request.user = administrador
+        modelo = UsuarioAdmin(Usuario, admin.site)
+
+        self.assertTrue(modelo.has_view_permission(request))
+        self.assertTrue(modelo.has_change_permission(request, administrador))
+

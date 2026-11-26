@@ -191,7 +191,9 @@ def validar_transicion_estado(
     if tipo_actuacion == TipoActuacion.SOLICITUD_SUBSANACION:
         if es_empresa:
             raise PermissionDenied("Solo el personal municipal puede rechazar y solicitar nueva subsanación.")
-        if estado_actual not in [EstadoTicket.RESPONDIDO, EstadoTicket.VENCIDO]:
+        if estado_actual not in [
+            EstadoTicket.RESPONDIDO, EstadoTicket.VENCIDO, EstadoTicket.SUBSANADO_CONFORME,
+        ]:
             raise ValidationError(f"No se puede solicitar nueva subsanación si el ticket está en estado {estado_actual}.")
 
     # 6. Comentarios y observaciones no revierten ni modifican estados; tras la
@@ -405,7 +407,7 @@ def editar_ticket_servicio(
         'empresa', 'area', 'prioridad', 'contrato', 'creado_por', 'supervisor__usuario',
     ).get(pk=ticket.pk)
     if not puede_editar_ticket(usuario, ticket):
-        raise PermissionDenied('El plazo para editar este ticket venció o no tienes permiso para hacerlo.')
+        raise PermissionDenied('El plazo para editar este ticket venció, el ticket no admite ediciones o no tienes permiso para hacerlo.')
 
     empresa_anterior = ticket.empresa
     empresa = Empresa.objects.filter(rut__iexact=str(empresa_rut or '').strip()).first()

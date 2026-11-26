@@ -61,7 +61,7 @@ class Command(BaseCommand):
                 email="admin@nacimiento.cl",
                 password="admin1234",
                 nombre="Administrador General",
-                rut="11111111-1",
+                rut="11.111.111-1",
                 rol=RolUsuario.ADMINISTRADOR,
                 puede_dar_conformidad=True,
                 puede_reabrir=True,

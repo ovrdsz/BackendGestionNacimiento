@@ -28,6 +28,11 @@ class Empresa(models.Model):
     def __str__(self):
         return f"{self.nombre} ({self.rut})"
 
+    def save(self, *args, **kwargs):
+        from usuarios.rut import normalizar_rut
+        self.rut = normalizar_rut(self.rut)
+        super().save(*args, **kwargs)
+
     @property
     def supervisores_activos(self):
         return Supervisor.habilitados().filter(empresa_id=self.pk).select_related('usuario').order_by('usuario__nombre', 'pk')

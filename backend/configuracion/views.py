@@ -1,5 +1,5 @@
 from rest_framework import generics, status
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from django.db.models.deletion import ProtectedError
 from rest_framework.views import APIView
 from rest_framework.response import Response
@@ -7,8 +7,13 @@ from rest_framework.permissions import IsAuthenticated
 from drf_spectacular.utils import extend_schema
 
 from usuarios.models import Usuario, RolUsuario
-from usuarios.acceso import es_administrador
-from usuarios.permisos import EsAdministradorMunicipal, LecturaAutenticadaOAdministrador
+from usuarios.rut import normalizar_rut
+from usuarios.acceso import es_administrador, es_director
+from usuarios.permisos import (
+    EsAdministradorMunicipal,
+    EsAdministradorODirector,
+    LecturaAutenticadaOAdministrador,
+)
 from tickets.acceso import tickets_visibles
 from contratos.models import Empresa
 from contratos.serializers import EmpresaSerializer
@@ -102,7 +107,7 @@ class AreaListView(generics.ListCreateAPIView):
 
     def get_permissions(self):
         if self.request.method not in ('GET', 'HEAD', 'OPTIONS'):
-            return [EsAdministradorMunicipal()]
+            return [EsAdministradorODirector()]
         return super().get_permissions()
 
     def get_queryset(self):
@@ -123,13 +128,13 @@ class AreaDetailView(generics.RetrieveUpdateDestroyAPIView):
 
     def get_permissions(self):
         if self.request.method not in ('GET', 'HEAD', 'OPTIONS'):
-            return [EsAdministradorMunicipal()]
+            return [EsAdministradorODirector()]
         return super().get_permissions()
 
     def get_queryset(self):
         user = self.request.user
         qs = super().get_queryset()
-        if es_administrador(user):
+        if es_administrador(user) or es_director(user):
             return qs
         if user.rol == RolUsuario.SUPERVISOR_EMPRESA:
             return qs.filter(pk__in=tickets_visibles(user).values('area_id'), activo=True)
@@ -195,7 +200,7 @@ class ParametroSistemaListView(generics.ListAPIView):
 # Vistas de Administración para el Panel Admin del Frontend:
 @extend_schema(summary="Admin: Listar y crear empresas")
 class AdminEmpresasListView(generics.ListCreateAPIView):
-    permission_classes = [EsAdministradorMunicipal]
+    permission_classes = [EsAdministradorODirector]
     serializer_class = EmpresaSerializer
     pagination_class = None
 
@@ -205,7 +210,7 @@ class AdminEmpresasListView(generics.ListCreateAPIView):
 
 @extend_schema(summary="Admin: Detalle y modificación de empresa por RUT o ID")
 class AdminEmpresaDetailView(generics.RetrieveUpdateDestroyAPIView):
-    permission_classes = [EsAdministradorMunicipal]
+    permission_classes = [EsAdministradorODirector]
     serializer_class = EmpresaSerializer
     queryset = Empresa.objects.all()
 
@@ -213,24 +218,52 @@ class AdminEmpresaDetailView(generics.RetrieveUpdateDestroyAPIView):
         lookup = self.kwargs.get('pk')
         if str(lookup).isdigit():
             return generics.get_object_or_404(Empresa, pk=int(lookup))
-        return generics.get_object_or_404(Empresa, rut__iexact=lookup)
+        return generics.get_object_or_404(Empresa, rut__iexact=normalizar_rut(lookup))
 
 
 @extend_schema(summary="Admin: Listar y crear usuarios")
 class AdminUsuariosListView(generics.ListCreateAPIView):
-    permission_classes = [EsAdministradorMunicipal]
+    permission_classes = [EsAdministradorODirector]
     serializer_class = AdminUsuarioSerializer
     pagination_class = None
 
     def get_queryset(self):
-        return Usuario.objects.select_related('area', 'perfil_supervisor__empresa').prefetch_related('areas').order_by('nombre')
+        qs = Usuario.objects.select_related('area', 'perfil_supervisor__empresa').prefetch_related('areas').order_by('nombre')
+        if es_director(self.request.user):
+            qs = qs.filter(rol=RolUsuario.SUPERVISOR_EMPRESA)
+        return qs
+
+    def perform_create(self, serializer):
+        if (
+            es_director(self.request.user)
+            and serializer.validated_data.get('rol') != RolUsuario.SUPERVISOR_EMPRESA
+        ):
+            raise PermissionDenied('El director solo puede administrar supervisores de empresa.')
+        serializer.save()
 
 
 @extend_schema(summary="Admin: Detalle, modificación y eliminación de usuario")
 class AdminUsuarioDetailView(generics.RetrieveUpdateDestroyAPIView):
-    permission_classes = [EsAdministradorMunicipal]
+    permission_classes = [EsAdministradorODirector]
     serializer_class = AdminUsuarioSerializer
-    queryset = Usuario.objects.select_related('area', 'perfil_supervisor__empresa').prefetch_related('areas')
+
+    def get_queryset(self):
+        qs = Usuario.objects.select_related('area', 'perfil_supervisor__empresa').prefetch_related('areas')
+        if es_director(self.request.user):
+            qs = qs.filter(rol=RolUsuario.SUPERVISOR_EMPRESA)
+        return qs
+
+    def perform_update(self, serializer):
+        if serializer.instance.pk == self.request.user.pk:
+            rol = serializer.validated_data.get('rol', serializer.instance.rol)
+            activo = serializer.validated_data.get(
+                'is_active', serializer.instance.is_active,
+            )
+            if rol != serializer.instance.rol or not activo:
+                raise ValidationError({
+                    'detail': 'No puedes cambiar tu propio rol ni desactivar tu cuenta.'
+                })
+        serializer.save()
 
     def perform_destroy(self, instance):
         if instance.pk == self.request.user.pk:

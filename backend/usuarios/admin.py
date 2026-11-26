@@ -2,10 +2,11 @@ from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
 
 from .models import Usuario
+from .permisos import SoloAdministradorMixin
 
 
 @admin.register(Usuario)
-class UsuarioAdmin(BaseUserAdmin):
+class UsuarioAdmin(SoloAdministradorMixin, BaseUserAdmin):
     list_display = ('email', 'nombre', 'rut', 'rol', 'area', 'puede_dar_conformidad', 'puede_reabrir', 'is_active')
     list_filter = ('rol', 'area', 'puede_dar_conformidad', 'puede_reabrir', 'is_active')
     list_select_related = ('area',)

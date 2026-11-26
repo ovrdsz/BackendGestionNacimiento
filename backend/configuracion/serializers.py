@@ -4,6 +4,7 @@ from rest_framework import serializers
 from rest_framework.validators import UniqueValidator
 from contratos.models import Empresa, Supervisor
 from usuarios.models import RolUsuario, Usuario, validar_areas_usuario
+from usuarios.rut import normalizar_rut
 from usuarios.serializers import AreaResumenSerializer
 from .models import Area, Prioridad, ParametroSistema, DestinatarioNotificacion
 from .servicios import dias_plazo_mayor
@@ -81,6 +82,9 @@ class AdminUsuarioSerializer(serializers.ModelSerializer):
         max_length=150,
         validators=[UniqueValidator(queryset=Usuario.objects.all())],
     )
+    rut = serializers.CharField(
+        required=False, allow_blank=True, allow_null=True, max_length=12,
+    )
     rol = serializers.ChoiceField(choices=['MUNICIPAL', 'EMPRESA'])
     cargo = serializers.CharField(write_only=True, required=False, allow_blank=True)
     empresa_rut = serializers.CharField(write_only=True, required=False, allow_blank=True)
@@ -118,9 +122,24 @@ class AdminUsuarioSerializer(serializers.ModelSerializer):
         model = Usuario
         fields = [
             'id', 'nombre', 'correo', 'rut', 'rol', 'cargo', 'empresa',
-            'empresa_rut', 'is_active', 'password',
+            'empresa_rut', 'is_active', 'password', 'puede_reabrir',
             'area_id', 'areas_ids', 'area', 'areas',
         ]
+
+    def validate_rut(self, value):
+        if not value or not str(value).strip():
+            return None
+        rut = normalizar_rut(value)
+        qs = Usuario.objects.filter(rut=rut)
+        if self.instance:
+            qs = qs.exclude(pk=self.instance.pk)
+        if qs.exists():
+            raise serializers.ValidationError('Este RUT ya está registrado.')
+        if Empresa.objects.filter(rut=rut).exists():
+            raise serializers.ValidationError(
+                'Este RUT ya está registrado como empresa.'
+            )
+        return rut
 
     def validate(self, attrs):
         rol_frontend = attrs.get('rol')

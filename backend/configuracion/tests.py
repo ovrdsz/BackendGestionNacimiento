@@ -99,6 +99,83 @@ class AdminUsuariosAPITestCase(APITestCase):
         self.assertEqual(response.data['rol'], 'MUNICIPAL')
         self.assertEqual(response.data['cargo'], 'INSPECTOR')
 
+    def test_normaliza_rut_de_usuario_al_crear(self):
+        response = self.client.post(
+            '/api/configuracion/admin/usuarios/',
+            {
+                'nombre': 'Inspector Normalizado', 'correo': 'normalizado@test.cl',
+                'rut': '12345678-5', 'rol': 'MUNICIPAL', 'cargo': 'INSPECTOR',
+                'area_id': self.area.id, 'password': 'password123',
+            },
+            format='json',
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(
+            Usuario.objects.get(email='normalizado@test.cl').rut, '12.345.678-5',
+        )
+
+    def test_rechaza_usuario_con_rut_duplicado_en_distinto_formato(self):
+        Usuario.objects.create_user(
+            email='rut-existente@test.cl', password='password123',
+            nombre='RUT Existente', rut='12.345.678-5',
+            rol=RolUsuario.USUARIO_MUNICIPAL, area=self.area,
+        )
+        response = self.client.post(
+            '/api/configuracion/admin/usuarios/',
+            {
+                'nombre': 'Duplicado', 'correo': 'duplicado@test.cl',
+                'rut': '12345678-5', 'rol': 'MUNICIPAL', 'cargo': 'INSPECTOR',
+                'area_id': self.area.id, 'password': 'password123',
+            },
+            format='json',
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('rut', response.data)
+        self.assertEqual(Usuario.objects.filter(rut='12.345.678-5').count(), 1)
+
+    def test_rechaza_usuario_con_rut_de_una_empresa(self):
+        response = self.client.post(
+            '/api/configuracion/admin/usuarios/',
+            {
+                'nombre': 'Supervisor con RUT de empresa',
+                'correo': 'sup-rut-empresa@test.cl',
+                'rut': self.empresa.rut, 'rol': 'EMPRESA',
+                'empresa_rut': self.empresa.rut, 'password': 'password123',
+            },
+            format='json',
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('rut', response.data)
+        self.assertFalse(
+            Usuario.objects.filter(email='sup-rut-empresa@test.cl').exists()
+        )
+
+    def test_administra_atribucion_de_reapertura_de_inspectores(self):
+        datos = {
+            'nombre': 'Inspector Reabre',
+            'correo': 'reabre@test.cl',
+            'rut': '12345678-5',
+            'rol': 'MUNICIPAL',
+            'cargo': 'INSPECTOR',
+            'area_id': self.area.id,
+            'password': 'password123',
+        }
+        response = self.client.post(
+            '/api/configuracion/admin/usuarios/', datos, format='json',
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertFalse(response.data['puede_reabrir'])
+
+        usuario = Usuario.objects.get(email='reabre@test.cl')
+        response = self.client.patch(
+            f'/api/configuracion/admin/usuarios/{usuario.id}/',
+            {'puede_reabrir': True}, format='json',
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertTrue(response.data['puede_reabrir'])
+        usuario.refresh_from_db()
+        self.assertTrue(usuario.puede_reabrir)
+
     def test_crea_y_actualiza_inspector_con_varias_areas(self):
         otra = Area.objects.create(nombre='Tránsito')
         response = self.client.post(
@@ -296,6 +373,255 @@ class AdminUsuariosAPITestCase(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(response.data['detail'], 'No puedes eliminar tu propia cuenta.')
         self.assertTrue(Usuario.objects.filter(pk=self.admin.id).exists())
+
+    def test_admin_no_puede_cambiarse_el_rol_ni_desactivar_su_cuenta(self):
+        ruta = f'/api/configuracion/admin/usuarios/{self.admin.id}/'
+        for datos in (
+            {'cargo': 'DIRECTOR', 'rut': '12345678-5'},
+            {'is_active': False, 'rut': '12345678-5'},
+        ):
+            with self.subTest(datos=datos):
+                response = self.client.patch(ruta, datos, format='json')
+                self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+                self.assertIn('detail', response.data)
+
+        self.admin.refresh_from_db()
+        self.assertEqual(self.admin.rol, RolUsuario.ADMINISTRADOR)
+        self.assertTrue(self.admin.is_active)
+
+        response = self.client.patch(
+            ruta,
+            {'nombre': 'Administradora actualizada', 'rut': '12345678-5'},
+            format='json',
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.admin.refresh_from_db()
+        self.assertEqual(self.admin.nombre, 'Administradora actualizada')
+
+
+class DirectorAdministracionAPITestCase(APITestCase):
+    def setUp(self):
+        self.director = Usuario.objects.create_user(
+            email='director@test.cl',
+            password='password123',
+            nombre='Directora',
+            rol=RolUsuario.DIRECTOR,
+        )
+        self.empresa = Empresa.objects.create(
+            rut='76123456-7',
+            nombre='Constructora Test SpA',
+        )
+        self.client.force_authenticate(user=self.director)
+
+    def test_administra_empresas(self):
+        response = self.client.post(
+            '/api/configuracion/admin/empresas/',
+            {'rut': '77987654-3', 'nombre': 'Servicios Test Ltda.', 'activo': True},
+            format='json',
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+
+        response = self.client.patch(
+            '/api/configuracion/admin/empresas/77987654-3/',
+            {'nombre': 'Servicios Nuevos Ltda.'},
+            format='json',
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data['nombre'], 'Servicios Nuevos Ltda.')
+
+        response = self.client.delete('/api/configuracion/admin/empresas/77987654-3/')
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+
+    def test_normaliza_rut_de_empresa_al_crear(self):
+        response = self.client.post(
+            '/api/configuracion/admin/empresas/',
+            {'rut': '11111111-1', 'nombre': 'Empresa Sin Puntos'},
+            format='json',
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(
+            Empresa.objects.get(nombre='Empresa Sin Puntos').rut, '11.111.111-1',
+        )
+
+    def test_rechaza_empresa_con_rut_duplicado_en_distinto_formato(self):
+        response = self.client.post(
+            '/api/configuracion/admin/empresas/',
+            {'rut': '76123456-7', 'nombre': 'Constructora Duplicada'},
+            format='json',
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('rut', response.data)
+        self.assertEqual(Empresa.objects.filter(rut='76.123.456-7').count(), 1)
+
+    def test_rechaza_empresa_con_rut_de_un_usuario(self):
+        Usuario.objects.create_user(
+            email='usuario-rut@test.cl', password='password123',
+            nombre='Usuario con RUT', rut='12.345.678-5',
+            rol=RolUsuario.USUARIO_MUNICIPAL,
+        )
+        response = self.client.post(
+            '/api/configuracion/admin/empresas/',
+            {'rut': '12345678-5', 'nombre': 'Empresa Duplicada'},
+            format='json',
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('rut', response.data)
+        self.assertFalse(Empresa.objects.filter(nombre='Empresa Duplicada').exists())
+
+    def test_administra_areas(self):
+        response = self.client.post(
+            '/api/configuracion/areas/',
+            {'nombre': 'Nueva área', 'activa': True},
+            format='json',
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        area_id = response.data['id']
+
+        response = self.client.patch(
+            f'/api/configuracion/areas/{area_id}/',
+            {'nombre': 'Área renombrada'},
+            format='json',
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data['nombre'], 'Área renombrada')
+
+        response = self.client.delete(f'/api/configuracion/areas/{area_id}/')
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+
+    def test_solo_administra_supervisores(self):
+        inspector = Usuario.objects.create_user(
+            email='inspector@test.cl',
+            password='password123',
+            nombre='Inspectora',
+            rol=RolUsuario.USUARIO_MUNICIPAL,
+        )
+        supervisor = Usuario.objects.create_user(
+            email='supervisor@test.cl',
+            password='password123',
+            nombre='Supervisor',
+            rol=RolUsuario.SUPERVISOR_EMPRESA,
+        )
+        Supervisor.objects.create(usuario=supervisor, empresa=self.empresa)
+
+        response = self.client.get('/api/configuracion/admin/usuarios/')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            [usuario['correo'] for usuario in response.data],
+            ['supervisor@test.cl'],
+        )
+
+        response = self.client.get(
+            f'/api/configuracion/admin/usuarios/{inspector.id}/'
+        )
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+        response = self.client.patch(
+            f'/api/configuracion/admin/usuarios/{supervisor.id}/',
+            {'nombre': 'Supervisor Actualizado'},
+            format='json',
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data['nombre'], 'Supervisor Actualizado')
+
+        response = self.client.post(
+            '/api/configuracion/admin/usuarios/',
+            {
+                'nombre': 'Inspector Nuevo',
+                'correo': 'nuevo@test.cl',
+                'rut': '12345678-5',
+                'rol': 'MUNICIPAL',
+                'cargo': 'INSPECTOR',
+                'area_id': Area.objects.create(nombre='Obras').id,
+                'password': 'password123',
+            },
+            format='json',
+        )
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertFalse(Usuario.objects.filter(email='nuevo@test.cl').exists())
+
+        response = self.client.post(
+            '/api/configuracion/admin/usuarios/',
+            {
+                'nombre': 'Supervisor Nuevo',
+                'correo': 'supervisor-nuevo@test.cl',
+                'rol': 'EMPRESA',
+                'empresa_rut': self.empresa.rut,
+                'password': 'password123',
+            },
+            format='json',
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        usuario = Usuario.objects.get(email='supervisor-nuevo@test.cl')
+        self.assertEqual(usuario.rol, RolUsuario.SUPERVISOR_EMPRESA)
+
+    def test_no_accede_a_configuracion_exclusiva(self):
+        for ruta in (
+            '/api/configuracion/prioridades/',
+            '/api/configuracion/destinatarios/',
+        ):
+            with self.subTest(ruta=ruta):
+                response = self.client.post(ruta, {}, format='json')
+                self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_no_puede_modificar_su_propia_cuenta_ni_hacerse_admin(self):
+        ruta = f'/api/configuracion/admin/usuarios/{self.director.id}/'
+        response = self.client.patch(
+            ruta, {'cargo': 'ADMINISTRADOR'}, format='json',
+        )
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+        self.director.refresh_from_db()
+        self.assertEqual(self.director.rol, RolUsuario.DIRECTOR)
+
+    def test_no_puede_modificar_administradores(self):
+        admin = Usuario.objects.create_user(
+            email='admin-ajeno@test.cl',
+            password='password123',
+            nombre='Administrador ajeno',
+            rol=RolUsuario.ADMINISTRADOR,
+        )
+        response = self.client.patch(
+            f'/api/configuracion/admin/usuarios/{admin.id}/',
+            {'nombre': 'Modificado'},
+            format='json',
+        )
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+        admin.refresh_from_db()
+        self.assertEqual(admin.nombre, 'Administrador ajeno')
+
+    def test_no_puede_crear_administradores(self):
+        response = self.client.post(
+            '/api/configuracion/admin/usuarios/',
+            {
+                'nombre': 'Admin Nuevo',
+                'correo': 'admin-nuevo@test.cl',
+                'rut': '12345678-5',
+                'rol': 'MUNICIPAL',
+                'cargo': 'ADMINISTRADOR',
+                'password': 'password123',
+            },
+            format='json',
+        )
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertFalse(
+            Usuario.objects.filter(email='admin-nuevo@test.cl').exists()
+        )
+
+    def test_no_puede_convertir_supervisor_en_administrador(self):
+        supervisor = Usuario.objects.create_user(
+            email='supervisor-rol@test.cl',
+            password='password123',
+            nombre='Supervisor',
+            rol=RolUsuario.SUPERVISOR_EMPRESA,
+        )
+        Supervisor.objects.create(usuario=supervisor, empresa=self.empresa)
+        response = self.client.patch(
+            f'/api/configuracion/admin/usuarios/{supervisor.id}/',
+            {'rol': 'MUNICIPAL', 'cargo': 'ADMINISTRADOR'},
+            format='json',
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        supervisor.refresh_from_db()
+        self.assertEqual(supervisor.rol, RolUsuario.SUPERVISOR_EMPRESA)
 
 
 class PrioridadesAPITestCase(APITestCase):

@@ -1681,6 +1681,32 @@ class EdicionTicketAPITestCase(ArchivosTemporalesMixin, TestCase):
         )
         self.assertEqual(permitido.status_code, status.HTTP_200_OK, permitido.data)
 
+    def test_ticket_subsanado_o_cerrado_solo_lo_edita_el_admin(self):
+        for estado in (EstadoTicket.SUBSANADO_CONFORME, EstadoTicket.CERRADO):
+            Ticket.objects.filter(pk=self.ticket.pk).update(estado=estado)
+            for usuario in (self.inspector, self.director):
+                self.client.force_authenticate(user=usuario)
+                respuesta = self.client.patch(
+                    f'/api/tickets/{self.ticket.codigo}/',
+                    self._payload(descripcion="Edición tras el cierre"),
+                    format='json',
+                )
+                self.assertEqual(
+                    respuesta.status_code, status.HTTP_403_FORBIDDEN,
+                    (estado, usuario.nombre),
+                )
+                detalle = self.client.get(f'/api/tickets/{self.ticket.codigo}/').data
+                self.assertFalse(detalle['puede_editar'], (estado, usuario.nombre))
+
+            self.client.force_authenticate(user=self.admin)
+            permitido = self.client.patch(
+                f'/api/tickets/{self.ticket.codigo}/',
+                self._payload(descripcion=f"Ajuste administrativo {estado}"),
+                format='json',
+            )
+            self.assertEqual(permitido.status_code, status.HTTP_200_OK, (estado, permitido.data))
+            self.assertTrue(permitido.data['puede_editar'])
+
     def test_director_edita_sin_limite_de_tiempo(self):
         Ticket.objects.filter(pk=self.ticket.pk).update(
             fecha_creacion=timezone.now() - timedelta(minutes=31)

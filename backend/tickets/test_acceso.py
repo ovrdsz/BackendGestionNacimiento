@@ -624,16 +624,44 @@ class AccesoTicketsTests(APITestCase):
             tipo=TipoActuacion.CONFORMIDAD,
         ).order_by('pk').values_list('ciclo', flat=True)), [1, 2])
 
-    def test_reapertura_respeta_facultad_especifica_y_permisos_de_interfaz(self):
+    def test_reapertura_por_rol_director_y_atribucion_de_inspector(self):
         self.assertEqual(self._accion(self.sup2, 'actuaciones', tipo='RESPUESTA', texto='Reparado').status_code, 201)
         self.assertEqual(self._accion(self.admin, 'conformidad').status_code, 200)
         self.assertEqual(self._accion(self.admin, 'cerrar').status_code, 200)
+
+        self.assertFalse(self.creador.puede_reabrir)
         self.assertEqual(self._accion(self.creador, 'reabrir').status_code, 403)
-        detalle = self.client.get(f'/api/tickets/{self.t1.codigo}/').data
-        self.assertEqual(detalle['acciones_permitidas'], [])
-        self.director.puede_reabrir = True
+        self.creador.puede_reabrir = True
+        self.creador.save()
+        self.assertEqual(self._accion(self.creador, 'reabrir').status_code, 200)
+
+        self.assertEqual(self._accion(self.sup2, 'actuaciones', tipo='RESPUESTA', texto='Reparado otra vez').status_code, 201)
+        self.assertEqual(self._accion(self.admin, 'conformidad').status_code, 200)
+        self.assertEqual(self._accion(self.admin, 'cerrar').status_code, 200)
+        self.director.puede_reabrir = False
         self.director.save()
         self.assertEqual(self._accion(self.director, 'reabrir').status_code, 200)
+
+    def test_solicitud_subsanacion_retira_conformidad_sin_cerrar(self):
+        self.assertEqual(self._accion(self.sup2, 'actuaciones', tipo='RESPUESTA', texto='Reparado').status_code, 201)
+        self.assertEqual(self._accion(self.creador, 'conformidad').status_code, 200)
+        self.client.force_authenticate(self.creador)
+        detalle = self.client.get(f'/api/tickets/{self.t1.codigo}/').data
+        self.assertIn('SOLICITUD_SUBSANACION', detalle['acciones_permitidas'])
+        self.assertIn('CIERRE', detalle['acciones_permitidas'])
+
+        respuesta = self._accion(
+            self.creador, 'actuaciones', tipo='SOLICITUD_SUBSANACION',
+            texto='Falta un antecedente que no fue revisado.',
+        )
+        self.assertEqual(respuesta.status_code, 201)
+        self.assertEqual(respuesta.data['estado_desde'], EstadoTicket.SUBSANADO_CONFORME)
+        self.assertEqual(respuesta.data['estado_hasta'], EstadoTicket.REQUIERE_NUEVA_SUBSANACION)
+        self.t1.refresh_from_db()
+        self.assertEqual(self.t1.estado, EstadoTicket.REQUIERE_NUEVA_SUBSANACION)
+        self.assertIsNone(self.t1.fecha_subsanado)
+        self.assertIsNone(self.t1.fecha_cierre)
+        self.assertTrue(self.t1.actuaciones.filter(tipo=TipoActuacion.CONFORMIDAD).exists())
 
     def test_conformidad_y_cierre_bloquean_nuevas_actuaciones(self):
         self.assertEqual(self._accion(self.sup2, 'actuaciones', tipo='RESPUESTA', texto='Reparado').status_code, 201)
