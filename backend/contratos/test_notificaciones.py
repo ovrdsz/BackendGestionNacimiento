@@ -1,6 +1,8 @@
 from datetime import timedelta
 
+from django.core import mail
 from django.core.management import call_command
+from django.test import override_settings
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
@@ -10,8 +12,10 @@ from tickets.models import Notificacion, Ticket, TicketParticipante, TipoActuaci
 from usuarios.models import RolUsuario, Usuario
 
 from .models import Contrato, Empresa, Supervisor
+from .notificaciones import notificar_contrato
 
 
+@override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
 class NotificacionesContratoTestCase(APITestCase):
     def setUp(self):
         hoy = timezone.localdate()
@@ -101,6 +105,28 @@ class NotificacionesContratoTestCase(APITestCase):
         self.assertFalse(Notificacion.objects.filter(usuario=self.ajeno).exists())
         self.assertFalse(Notificacion.objects.filter(usuario=self.sup_inactivo).exists())
         self.assertFalse(Notificacion.objects.filter(usuario=self.sup_otra).exists())
+
+    def test_aviso_de_contrato_envia_correo_a_los_mismos_destinatarios_sin_duplicar(self):
+        with self.captureOnCommitCallbacks(execute=True):
+            notificar_contrato(
+                self.contrato, TipoActuacion.POR_VENCER_CONTRATO, 'El contrato vence pronto.', 'prueba:correo',
+            )
+
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(
+            mail.outbox[0].subject,
+            '[CT-2026-001] Contrato por vencer - Municipalidad de Nacimiento',
+        )
+        self.assertEqual(
+            set(mail.outbox[0].bcc),
+            {self.admin.email, self.director.email, self.participante.email, self.sup_usuario.email},
+        )
+
+        with self.captureOnCommitCallbacks(execute=True):
+            notificar_contrato(
+                self.contrato, TipoActuacion.POR_VENCER_CONTRATO, 'El contrato vence pronto.', 'prueba:correo',
+            )
+        self.assertEqual(len(mail.outbox), 1)
 
     def test_comando_avisa_por_vencer_y_repite_sin_duplicar(self):
         self.configurar_avisos()

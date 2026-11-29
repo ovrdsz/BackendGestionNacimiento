@@ -1,7 +1,14 @@
 from django.db.models import Q
 
+from backend.correo import enviar_correo
 from tickets.models import Notificacion, Ticket, TicketParticipante, TipoActuacion
 from usuarios.models import RolUsuario, Usuario
+
+TITULOS_CONTRATO = {
+    TipoActuacion.ACTUALIZACION_CONTRATO: 'Contrato actualizado',
+    TipoActuacion.POR_VENCER_CONTRATO: 'Contrato por vencer',
+    TipoActuacion.VENCIMIENTO_CONTRATO: 'Contrato vencido',
+}
 
 
 def destinatarios_contrato(contrato):
@@ -30,12 +37,27 @@ def destinatarios_contrato(contrato):
 
 
 def notificar_contrato(contrato, tipo, texto, clave_evento):
-    for usuario in destinatarios_contrato(contrato):
-        Notificacion.objects.get_or_create(
+    nuevos = [
+        usuario for usuario in destinatarios_contrato(contrato)
+        if Notificacion.objects.get_or_create(
             usuario=usuario,
             contrato=contrato,
             clave_evento=clave_evento,
             defaults={'tipo': tipo, 'texto': texto},
+        )[1]
+    ]
+    if nuevos:
+        titulo = TITULOS_CONTRATO.get(tipo, 'Aviso de contrato')
+        enviar_correo(
+            [usuario.email for usuario in nuevos],
+            f"[{contrato.codigo}] {titulo} - Municipalidad de Nacimiento",
+            (
+                f"Estimado/a,\n\n"
+                f"Se ha registrado un aviso en el contrato {contrato.codigo} ({contrato.nombre}):\n\n"
+                f"{texto}\n\n"
+                f"Ingrese a la plataforma para revisar los antecedentes correspondientes."
+            ),
+            titulo=titulo,
         )
 
 

@@ -1,4 +1,7 @@
 from django.contrib.auth import authenticate
+from django.contrib.auth.tokens import default_token_generator
+from django.core.cache import cache
+from django.utils.http import urlsafe_base64_decode
 from drf_spectacular.utils import OpenApiResponse, extend_schema
 from rest_framework import status
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -10,7 +13,18 @@ from auditoria.models import AccionAuditoria
 from auditoria.servicios import registrar_actividad
 from .acceso import es_administrador
 from .models import RolUsuario, Usuario
-from .serializers import LoginSerializer, UsuarioSerializer
+from .recuperacion import enviar_recuperacion, token_recuperacion
+from .serializers import (
+    ActivarCuentaSerializer,
+    LoginSerializer,
+    RecuperarPasswordSerializer,
+    UsuarioSerializer,
+)
+
+COOLDOWN_RECUPERACION = 60
+MENSAJE_RECUPERACION = (
+    "Si el correo está registrado, te enviamos un enlace para restablecer tu contraseña."
+)
 
 
 class LoginView(APIView):
@@ -98,6 +112,180 @@ class MeView(APIView):
         user_data = UsuarioSerializer(request.user).data
         user_data["rol"] = user_data.pop("rol_frontend", "MUNICIPAL")
         return Response(user_data)
+
+
+def _usuario_invitado(uidb64, token):
+    try:
+        uid = urlsafe_base64_decode(uidb64).decode()
+        usuario = Usuario.objects.get(pk=uid)
+    except (TypeError, ValueError, OverflowError, UnicodeDecodeError, Usuario.DoesNotExist):
+        return None
+    if (
+        usuario.rol != RolUsuario.SUPERVISOR_EMPRESA
+        or not usuario.is_active
+        or usuario.has_usable_password()
+        or not default_token_generator.check_token(usuario, token)
+    ):
+        return None
+    return usuario
+
+
+class ActivarCuentaView(APIView):
+    permission_classes = [AllowAny]
+
+    @extend_schema(
+        tags=["Autenticación"],
+        summary="Validar invitación de supervisor",
+        description="Comprueba que el enlace de invitación sea válido y no haya sido usado.",
+        responses={
+            200: OpenApiResponse(description="Invitación válida."),
+            400: OpenApiResponse(description="Enlace inválido o expirado."),
+        },
+    )
+    def get(self, request, uidb64, token):
+        usuario = _usuario_invitado(uidb64, token)
+        if not usuario:
+            return Response(
+                {"detail": "El enlace no es válido o expiró."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return Response({"nombre": usuario.nombre, "correo": usuario.email})
+
+    @extend_schema(
+        tags=["Autenticación"],
+        summary="Crear contraseña desde una invitación",
+        description="Activa la cuenta del supervisor y guarda su contraseña. El enlace queda invalidado.",
+        request=ActivarCuentaSerializer,
+        responses={
+            200: OpenApiResponse(description="Contraseña creada correctamente."),
+            400: OpenApiResponse(description="Enlace inválido, expirado o contraseña no válida."),
+        },
+    )
+    def post(self, request, uidb64, token):
+        usuario = _usuario_invitado(uidb64, token)
+        if not usuario:
+            return Response(
+                {"detail": "El enlace no es válido o expiró."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        serializer = ActivarCuentaSerializer(data=request.data)
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+        usuario.set_password(serializer.validated_data["password"])
+        usuario.save(update_fields=["password"])
+        return Response({"detail": "Contraseña creada correctamente."})
+
+
+class SolicitarRecuperacionView(APIView):
+    permission_classes = [AllowAny]
+
+    @extend_schema(
+        tags=["Autenticación"],
+        summary="Solicitar recuperación de contraseña",
+        description=(
+            "Envía por correo un enlace de un solo uso para restablecer la contraseña. "
+            "La respuesta es siempre la misma para no revelar si el correo está registrado."
+        ),
+        request=RecuperarPasswordSerializer,
+        responses={
+            200: OpenApiResponse(description="Solicitud recibida."),
+            400: OpenApiResponse(description="Correo inválido."),
+        },
+    )
+    def post(self, request):
+        serializer = RecuperarPasswordSerializer(data=request.data)
+        if not serializer.is_valid():
+            return Response(
+                {"detail": "Ingresa un correo válido."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        correo = serializer.validated_data["correo"]
+        usuario = Usuario.objects.filter(email__iexact=correo).first()
+        if usuario and usuario.is_active and usuario.has_usable_password():
+            # shortcut: cooldown por proceso (LocMemCache); usar cache compartida con varios workers.
+            if cache.add(
+                f"recuperacion-contrasena:{usuario.pk}",
+                True,
+                COOLDOWN_RECUPERACION,
+            ):
+                enviar_recuperacion(usuario)
+
+        return Response({"detail": MENSAJE_RECUPERACION})
+
+
+def _usuario_recuperacion(uidb64, token):
+    try:
+        uid = urlsafe_base64_decode(uidb64).decode()
+        usuario = Usuario.objects.get(pk=uid)
+    except (TypeError, ValueError, OverflowError, UnicodeDecodeError, Usuario.DoesNotExist):
+        return None
+    if (
+        not usuario.is_active
+        or not usuario.has_usable_password()
+        or not token_recuperacion.check_token(usuario, token)
+    ):
+        return None
+    return usuario
+
+
+class RestablecerPasswordView(APIView):
+    permission_classes = [AllowAny]
+
+    @extend_schema(
+        tags=["Autenticación"],
+        summary="Validar enlace de recuperación",
+        description="Comprueba que el enlace de recuperación sea válido y no haya sido usado.",
+        responses={
+            200: OpenApiResponse(description="Enlace válido."),
+            400: OpenApiResponse(description="Enlace inválido o expirado."),
+        },
+    )
+    def get(self, request, uidb64, token):
+        usuario = _usuario_recuperacion(uidb64, token)
+        if not usuario:
+            return Response(
+                {"detail": "El enlace no es válido o expiró."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return Response({"nombre": usuario.nombre, "correo": usuario.email})
+
+    @extend_schema(
+        tags=["Autenticación"],
+        summary="Restablecer contraseña",
+        description="Guarda la nueva contraseña. El enlace queda invalidado.",
+        request=ActivarCuentaSerializer,
+        responses={
+            200: OpenApiResponse(description="Contraseña actualizada correctamente."),
+            400: OpenApiResponse(description="Enlace inválido, expirado o contraseña no válida."),
+        },
+    )
+    def post(self, request, uidb64, token):
+        usuario = _usuario_recuperacion(uidb64, token)
+        if not usuario:
+            return Response(
+                {"detail": "El enlace no es válido o expiró."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        serializer = ActivarCuentaSerializer(data=request.data)
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+        usuario.set_password(serializer.validated_data["password"])
+        usuario.save(update_fields=["password"])
+        registrar_actividad(
+            usuario,
+            AccionAuditoria.MODIFICAR,
+            entidad='Usuario',
+            detalle='Restableció su contraseña',
+            metodo='POST',
+            ruta=request.path,
+            estado_http=200,
+        )
+        return Response({"detail": "Contraseña actualizada correctamente."})
 
 
 class InspectorListView(APIView):

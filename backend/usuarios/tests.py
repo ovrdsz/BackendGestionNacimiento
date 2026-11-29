@@ -1,9 +1,16 @@
-from django.test import TestCase
+from django.contrib.auth.tokens import default_token_generator
+from django.core import mail
+from django.core.cache import cache
 from django.core.exceptions import ValidationError
+from django.test import TestCase, override_settings
 from django.urls import reverse
+from django.utils.encoding import force_bytes
+from django.utils.http import urlsafe_base64_encode
 from rest_framework import status
 
+from contratos.models import Empresa, Supervisor
 from usuarios.models import RolUsuario, Usuario
+from usuarios.recuperacion import token_recuperacion
 from configuracion.models import Area
 
 
@@ -143,4 +150,161 @@ class PanelTecnicoTests(TestCase):
 
         self.assertTrue(modelo.has_view_permission(request))
         self.assertTrue(modelo.has_change_permission(request, administrador))
+
+
+class InvitacionSupervisorTests(TestCase):
+    def setUp(self):
+        self.empresa = Empresa.objects.create(
+            rut='76123456-7', nombre='Constructora Test SpA',
+        )
+        self.supervisor = Usuario.objects.create_user(
+            email='supervisor@test.cl',
+            nombre='Supervisor Test',
+            rol=RolUsuario.SUPERVISOR_EMPRESA,
+        )
+        Supervisor.objects.create(usuario=self.supervisor, empresa=self.empresa)
+
+    def url(self, token=None):
+        return reverse('auth_invitacion', kwargs={
+            'uidb64': urlsafe_base64_encode(force_bytes(self.supervisor.pk)),
+            'token': token or default_token_generator.make_token(self.supervisor),
+        })
+
+    def test_enlace_valido_muestra_el_nombre_del_supervisor(self):
+        response = self.client.get(self.url())
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data['nombre'], 'Supervisor Test')
+
+    def test_crea_password_y_el_enlace_queda_inutilizable(self):
+        response = self.client.post(
+            self.url(),
+            {'password': 'Password123!', 'password_confirm': 'Password123!'},
+            content_type='application/json',
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.supervisor.refresh_from_db()
+        self.assertTrue(self.supervisor.check_password('Password123!'))
+
+        response = self.client.get(self.url())
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_rechaza_confirmacion_distinta(self):
+        response = self.client.post(
+            self.url(),
+            {'password': 'Password123!', 'password_confirm': 'OtraClave123!'},
+            content_type='application/json',
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.supervisor.refresh_from_db()
+        self.assertFalse(self.supervisor.has_usable_password())
+
+    def test_rechaza_token_invalido_y_cuenta_inactiva(self):
+        response = self.client.get(self.url(token='token-invalido'))
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+        self.supervisor.is_active = False
+        self.supervisor.save(update_fields=['is_active'])
+        response = self.client.get(self.url())
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+
+@override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
+class RecuperacionPasswordTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.usuario = Usuario.objects.create_user(
+            email='inspector@test.cl',
+            password='Password123!',
+            nombre='Inspector Test',
+            rol=RolUsuario.USUARIO_MUNICIPAL,
+        )
+
+    def url(self, token=None):
+        return reverse('auth_recuperar', kwargs={
+            'uidb64': urlsafe_base64_encode(force_bytes(self.usuario.pk)),
+            'token': token or token_recuperacion.make_token(self.usuario),
+        })
+
+    def solicitar(self, correo='inspector@test.cl'):
+        with self.captureOnCommitCallbacks(execute=True):
+            return self.client.post(
+                reverse('auth_recuperar_solicitar'),
+                {'correo': correo},
+                content_type='application/json',
+            )
+
+    def test_envia_enlace_vigente_por_una_hora(self):
+        response = self.solicitar()
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn('restablecer-contrasena?uid=', mail.outbox[0].body)
+        self.assertIn('vence en 1 hora', mail.outbox[0].body)
+
+    def test_correo_desconocido_responde_igual_sin_enviar(self):
+        response = self.solicitar(correo='desconocido@test.cl')
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertIn('Si el correo está registrado', response.data['detail'])
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_no_reenvia_dentro_del_cooldown(self):
+        self.solicitar()
+        self.solicitar()
+
+        self.assertEqual(len(mail.outbox), 1)
+
+    def test_cuenta_sin_password_o_inactiva_no_recibe_enlace(self):
+        self.usuario.set_unusable_password()
+        self.usuario.save(update_fields=['password'])
+        self.solicitar()
+
+        self.usuario.set_password('Password123!')
+        self.usuario.is_active = False
+        self.usuario.save(update_fields=['password', 'is_active'])
+        cache.clear()
+        self.solicitar()
+
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_enlace_valido_muestra_el_nombre(self):
+        response = self.client.get(self.url())
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data['nombre'], 'Inspector Test')
+
+    def test_enlace_vence_pasada_una_hora(self):
+        emitido = token_recuperacion._num_seconds(token_recuperacion._now()) - 3601
+        token = token_recuperacion._make_token_with_timestamp(
+            self.usuario, emitido, token_recuperacion.secret,
+        )
+
+        response = self.client.get(self.url(token))
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_no_acepta_token_de_invitacion(self):
+        token = default_token_generator.make_token(self.usuario)
+
+        response = self.client.get(self.url(token))
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_restablece_password_y_el_enlace_queda_inutilizable(self):
+        token = token_recuperacion.make_token(self.usuario)
+        response = self.client.post(
+            self.url(token),
+            {'password': 'NuevaClave123!', 'password_confirm': 'NuevaClave123!'},
+            content_type='application/json',
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.usuario.refresh_from_db()
+        self.assertTrue(self.usuario.check_password('NuevaClave123!'))
+        self.assertEqual(
+            self.client.get(self.url(token)).status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
 

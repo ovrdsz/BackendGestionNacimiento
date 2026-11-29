@@ -2,13 +2,12 @@ import secrets
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Optional, List
-from django.conf import settings
-from django.core.mail import send_mail
 from django.db import transaction
 from django.db.models.functions import Lower
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError, PermissionDenied
 
+from backend.correo import enviar_correo
 from configuracion.models import Prioridad, Area, DestinatarioNotificacion
 from configuracion.servicios import (
     dias_maximos_postergacion,
@@ -35,6 +34,22 @@ from .acceso import (
 )
 
 MAX_TEXTO_LARGO = 2000
+
+TITULOS_EVENTO = {
+    TipoActuacion.CREACION: 'Nuevo ticket creado',
+    TipoActuacion.COMENTARIO: 'Nuevo comentario',
+    TipoActuacion.OBSERVACION: 'Nueva observación adicional',
+    TipoActuacion.RESPUESTA_EMPRESA: 'Respuesta de la empresa',
+    TipoActuacion.SOLICITUD_SUBSANACION: 'Solicitud de nueva subsanación',
+    TipoActuacion.NOTIFICACION: 'Notificación del ticket',
+    TipoActuacion.RECORDATORIO: 'Recordatorio de vencimiento',
+    TipoActuacion.CAMBIO_ESTADO: 'Cambio de estado del ticket',
+    TipoActuacion.VENCIMIENTO: 'Plazo de respuesta vencido',
+    TipoActuacion.CONFORMIDAD: 'Declaración de conformidad',
+    TipoActuacion.CIERRE: 'Ticket cerrado',
+    TipoActuacion.REAPERTURA: 'Ticket reabierto',
+    TipoActuacion.EDICION: 'Ticket editado',
+}
 
 
 def hoy_en_chile() -> date:
@@ -365,8 +380,34 @@ def _agregar_cambio(cambios, label, anterior, nuevo):
         cambios.append((label, str(anterior or 'Sin valor'), str(nuevo or 'Sin valor')))
 
 
+def _resumen_ticket(ticket):
+    """Antecedentes del ticket para el equipo que lo recibe por primera vez."""
+    lineas = [f'Empresa: {ticket.empresa.nombre} ({ticket.empresa.rut})']
+    if ticket.contrato:
+        lineas.append(f'Contrato: {ticket.contrato.codigo} - {ticket.contrato.nombre}')
+    plazo = ticket.plazo_dias_habiles
+    lineas.extend([
+        f'Área: {ticket.area.nombre}',
+        f'Estado actual: {ticket.get_estado_display()}',
+        f'Prioridad: {ticket.prioridad.nombre}',
+        f'Plazo: {plazo} día{"s" if plazo != 1 else ""} hábil{"es" if plazo != 1 else ""}',
+        f'Fecha de vencimiento: {ticket.fecha_vencimiento.strftime("%d-%m-%Y")}',
+    ])
+    for etiqueta, valor in (
+        ('Descripción', ticket.descripcion),
+        ('Dirección', ticket.direccion),
+        ('Sector', ticket.sector),
+        ('Referencia de ubicación', ticket.referencia_ubicacion),
+        ('Responsable municipal', ticket.responsable.nombre if ticket.responsable else ''),
+    ):
+        if valor:
+            lineas.append(f'{etiqueta}: {valor}')
+    return '\n'.join(lineas)
+
+
 def _notificar_internos(
     ticket, texto, usuarios, excluir_id=None, contrato=None, vincular_ticket=True,
+    titulo=None,
 ):
     ids = {
         usuario_id for usuario_id in usuarios
@@ -384,6 +425,21 @@ def _notificar_internos(
         )
         for usuario_id in ids
     ])
+    correos = list(
+        Usuario.objects.filter(id__in=ids, is_active=True)
+        .exclude(email='').values_list('email', flat=True)
+    )
+    titulo = titulo or ('Ticket editado' if vincular_ticket else 'Ticket reasignado')
+    enviar_correo(
+        correos,
+        f"[{ticket.codigo}] {titulo} - Municipalidad de Nacimiento",
+        (
+            f"Estimado/a,\n\n"
+            f"{texto}\n\n"
+            f"Ingrese a la plataforma para revisar los antecedentes correspondientes."
+        ),
+        titulo=titulo,
+    )
 
 
 @transaction.atomic
@@ -575,11 +631,21 @@ def editar_ticket_servicio(
         destinatarios.add(ticket.supervisor.usuario_id)
     if ticket.responsable_id:
         destinatarios.add(ticket.responsable_id)
+    if cambio_empresa:
+        texto = (
+            f'El ticket {ticket.codigo} fue reasignado a {ticket.empresa.nombre} '
+            f'por {usuario.nombre}.\n\n'
+            f'{_resumen_ticket(ticket)}\n\n'
+            f'Cambios registrados:\n{detalle}'
+        )
+    else:
+        texto = f'El ticket {ticket.codigo} fue editado por {usuario.nombre}:\n{detalle}'
     _notificar_internos(
         ticket,
-        f'El ticket {ticket.codigo} fue editado por {usuario.nombre}:\n{detalle}',
+        texto,
         destinatarios,
         excluir_id=usuario.pk,
+        titulo='Ticket reasignado a su empresa' if cambio_empresa else None,
     )
     return ticket
 
@@ -846,27 +912,16 @@ def notificar_evento_servicio(
     if actor and actor.email:
         emails.pop(normalizar(actor.email), None)
     if emails:
-        asunto = f"[{ticket.codigo}] Actualización: {ticket.get_estado_display()} - Municipalidad de Nacimiento"
+        titulo = TITULOS_EVENTO.get(tipo, 'Actualización de ticket')
+        asunto = f"[{ticket.codigo}] {titulo} - Municipalidad de Nacimiento"
         cuerpo = (
             f"Estimado/a,\n\n"
-            f"Se ha registrado una actualización en el ticket {ticket.codigo}:\n\n"
-            f"Tipo de evento: {tipo}\n"
+            f"Se ha registrado la siguiente actuación en el ticket {ticket.codigo}:\n\n"
             f"Empresa: {ticket.empresa.nombre}\n"
             f"Área: {ticket.area.nombre}\n"
             f"Estado actual: {ticket.get_estado_display()}\n\n"
             f"Detalle:\n{texto}\n\n"
-            f"Ingrese a la plataforma para revisar los antecedentes correspondientes.\n\n"
-            f"Ilustre Municipalidad de Nacimiento - Plataforma de Fiscalización de Contratos."
+            f"Ingrese a la plataforma para revisar los antecedentes correspondientes."
         )
-        try:
-            from_email = getattr(settings, 'DEFAULT_FROM_EMAIL', 'no-reply@nacimiento.cl')
-            send_mail(
-                subject=asunto,
-                message=cuerpo,
-                from_email=from_email,
-                recipient_list=list(emails.values()),
-                fail_silently=True,
-            )
-        except Exception:
-            pass
+        enviar_correo(list(emails.values()), asunto, cuerpo, titulo=titulo)
 

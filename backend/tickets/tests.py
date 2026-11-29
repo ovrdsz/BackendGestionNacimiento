@@ -1,5 +1,6 @@
 from datetime import date, datetime, timedelta
 from tempfile import TemporaryDirectory
+from django.core import mail
 from django.test import TestCase, override_settings
 from django.utils import timezone
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -26,6 +27,7 @@ from .servicios import (
     generar_codigo_ticket,
     crear_ticket_servicio,
     hoy_en_chile,
+    notificar_evento_servicio,
     registrar_actuacion_servicio,
 )
 
@@ -36,6 +38,9 @@ class ArchivosTemporalesMixin:
         super().setUpClass()
         directorio = cls.enterClassContext(TemporaryDirectory())
         cls.enterClassContext(override_settings(MEDIA_ROOT=directorio))
+        cls.enterClassContext(
+            override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
+        )
 
 
 class ServiciosTicketsTestCase(ArchivosTemporalesMixin, TestCase):
@@ -122,6 +127,50 @@ class ServiciosTicketsTestCase(ArchivosTemporalesMixin, TestCase):
         self.assertEqual(ticket.plazo_dias_habiles, 5)
         self.assertEqual(ticket.adjuntos.count(), 1)
         self.assertEqual(ticket.actuaciones.count(), 1)
+
+    def test_correo_por_evento_usa_el_tipo_como_titulo(self):
+        with self.captureOnCommitCallbacks(execute=True):
+            ticket = crear_ticket_servicio(
+                creador=self.inspector,
+                empresa=self.empresa,
+                area=self.area,
+                supervisor=self.supervisor,
+                prioridad=self.prioridad_5d,
+                descripcion="Observación inicial",
+                fecha_observacion=date(2026, 10, 5),
+            )
+        mail.outbox.clear()
+
+        casos = {
+            TipoActuacion.CREACION: "Nuevo ticket creado",
+            TipoActuacion.COMENTARIO: "Nuevo comentario",
+            TipoActuacion.OBSERVACION: "Nueva observación adicional",
+            TipoActuacion.RESPUESTA_EMPRESA: "Respuesta de la empresa",
+            TipoActuacion.SOLICITUD_SUBSANACION: "Solicitud de nueva subsanación",
+            TipoActuacion.NOTIFICACION: "Notificación del ticket",
+            TipoActuacion.RECORDATORIO: "Recordatorio de vencimiento",
+            TipoActuacion.CAMBIO_ESTADO: "Cambio de estado del ticket",
+            TipoActuacion.VENCIMIENTO: "Plazo de respuesta vencido",
+            TipoActuacion.CONFORMIDAD: "Declaración de conformidad",
+            TipoActuacion.CIERRE: "Ticket cerrado",
+            TipoActuacion.REAPERTURA: "Ticket reabierto",
+            TipoActuacion.EDICION: "Ticket editado",
+        }
+        for tipo, titulo in casos.items():
+            with self.captureOnCommitCallbacks(execute=True):
+                notificar_evento_servicio(ticket, tipo, "Detalle de prueba", actor=self.admin)
+            mensaje = mail.outbox[-1]
+            self.assertEqual(
+                mensaje.subject,
+                f"[{ticket.codigo}] {titulo} - Municipalidad de Nacimiento",
+            )
+            html = next(
+                alternativa.content
+                for alternativa in mensaje.alternatives
+                if alternativa.mimetype == "text/html"
+            )
+            self.assertIn(f">{titulo}</h1>", html)
+            self.assertNotIn("Tipo de evento:", html)
 
     def test_rechaza_descripcion_demasiado_larga(self):
         with self.assertRaises(ValidationError):
@@ -1488,14 +1537,15 @@ class EdicionTicketAPITestCase(ArchivosTemporalesMixin, TestCase):
 
     def test_admin_cambia_area_y_responsable_juntos(self):
         self.client.force_authenticate(user=self.admin)
-        respuesta = self.client.patch(
-            f'/api/tickets/{self.ticket.codigo}/',
-            self._payload(
-                area=self.area2.nombre,
-                responsable_id=self.inspector_area2.id,
-            ),
-            format='json',
-        )
+        with self.captureOnCommitCallbacks(execute=True):
+            respuesta = self.client.patch(
+                f'/api/tickets/{self.ticket.codigo}/',
+                self._payload(
+                    area=self.area2.nombre,
+                    responsable_id=self.inspector_area2.id,
+                ),
+                format='json',
+            )
         self.assertEqual(respuesta.status_code, status.HTTP_200_OK, respuesta.data)
         self.ticket.refresh_from_db()
         self.assertEqual(self.ticket.area, self.area2)
@@ -1511,6 +1561,10 @@ class EdicionTicketAPITestCase(ArchivosTemporalesMixin, TestCase):
                 usuario=self.inspector_area2, ticket=self.ticket,
                 texto__icontains="editado",
             ).exists()
+        )
+        self.assertEqual(
+            set(mail.outbox[-1].bcc),
+            {self.usuario_sup.email, self.inspector_area2.email},
         )
 
         self.client.force_authenticate(user=self.inspector_area2)
@@ -1591,16 +1645,17 @@ class EdicionTicketAPITestCase(ArchivosTemporalesMixin, TestCase):
     def test_creador_edita_empresa_prioridad_y_notifica_a_ambos_equipos(self):
         self.client.force_authenticate(user=self.inspector)
 
-        respuesta = self.client.patch(
-            f'/api/tickets/{self.ticket.codigo}/',
-            self._payload(
-                empresa_rut=self.empresa2.rut,
-                contrato=self.contrato2.codigo,
-                prioridad=self.urgente.nombre,
-                descripcion="Observación corregida",
-            ),
-            format='json',
-        )
+        with self.captureOnCommitCallbacks(execute=True):
+            respuesta = self.client.patch(
+                f'/api/tickets/{self.ticket.codigo}/',
+                self._payload(
+                    empresa_rut=self.empresa2.rut,
+                    contrato=self.contrato2.codigo,
+                    prioridad=self.urgente.nombre,
+                    descripcion="Observación corregida",
+                ),
+                format='json',
+            )
 
         self.assertEqual(respuesta.status_code, status.HTTP_200_OK, respuesta.data)
         self.ticket.refresh_from_db()
@@ -1622,9 +1677,32 @@ class EdicionTicketAPITestCase(ArchivosTemporalesMixin, TestCase):
         self.assertTrue(
             Notificacion.objects.filter(
                 usuario=self.usuario_sup2, ticket=self.ticket,
-                texto__icontains="editado",
+                texto__icontains="reasignado",
             ).exists()
         )
+        self.assertEqual(
+            [set(correo.bcc) for correo in mail.outbox[-2:]],
+            [{self.usuario_sup.email}, {self.usuario_sup2.email}],
+        )
+        correo_nuevo = next(
+            correo for correo in mail.outbox if self.usuario_sup2.email in correo.bcc
+        )
+        self.assertEqual(
+            correo_nuevo.subject,
+            f"[{self.ticket.codigo}] Ticket reasignado a su empresa - Municipalidad de Nacimiento",
+        )
+        for antecedente in (
+            "Constructora Dos (76.987.654-3)",
+            "Contrato: CT-2026-002 - Contrato dos",
+            "Área: Obras Municipales",
+            "Estado actual: Abierto",
+            "Prioridad: Urgente",
+            "Plazo: 1 día hábil",
+            "Fecha de vencimiento: 06-10-2026",
+            "Descripción: Observación corregida",
+            "Cambios registrados:",
+        ):
+            self.assertIn(antecedente, correo_nuevo.body)
         self.client.force_authenticate(user=self.usuario_sup)
         avisos_antiguos = self.client.get('/api/notificaciones/').data['results']
         self.assertTrue(any(
@@ -1814,6 +1892,7 @@ class EdicionTicketAPITestCase(ArchivosTemporalesMixin, TestCase):
         self.assertEqual(fuera_rango.status_code, status.HTTP_400_BAD_REQUEST)
 
 
+@override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
 class RecordatoriosTicketsCommandTestCase(TestCase):
     def setUp(self):
         self.hoy = timezone.localdate()

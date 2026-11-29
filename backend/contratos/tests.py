@@ -1,5 +1,6 @@
 from datetime import date, timedelta
 
+from django.test import override_settings
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
@@ -10,6 +11,7 @@ from usuarios.models import RolUsuario, Usuario
 from .models import Contrato, Empresa, Supervisor
 
 
+@override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
 class ContratoAPITestCase(APITestCase):
     def test_impide_carga_anticipada_aunque_se_envie_inactivo(self):
         hoy = timezone.localdate()

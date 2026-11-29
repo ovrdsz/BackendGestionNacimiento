@@ -106,6 +106,7 @@ class AdminUsuarioSerializer(serializers.ModelSerializer):
     password = serializers.CharField(
         write_only=True, required=False, min_length=8, max_length=128
     )
+    invitacion_pendiente = serializers.SerializerMethodField()
 
     ROLES_POR_CARGO = {
         'ADMINISTRADOR': RolUsuario.ADMINISTRADOR,
@@ -123,7 +124,7 @@ class AdminUsuarioSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'nombre', 'correo', 'rut', 'rol', 'cargo', 'empresa',
             'empresa_rut', 'is_active', 'password', 'puede_reabrir',
-            'area_id', 'areas_ids', 'area', 'areas',
+            'area_id', 'areas_ids', 'area', 'areas', 'invitacion_pendiente',
         ]
 
     def validate_rut(self, value):
@@ -209,7 +210,11 @@ class AdminUsuarioSerializer(serializers.ModelSerializer):
         attrs['area'] = areas[0] if areas else None
         attrs.pop('cargo', None)
         attrs.pop('empresa_rut', None)
-        if self.instance is None and not attrs.get('password'):
+        if (
+            self.instance is None
+            and attrs['rol'] != RolUsuario.SUPERVISOR_EMPRESA
+            and not attrs.get('password')
+        ):
             raise serializers.ValidationError({
                 'password': 'La contraseña inicial es obligatoria.'
             })
@@ -219,7 +224,7 @@ class AdminUsuarioSerializer(serializers.ModelSerializer):
     def create(self, validated_data):
         empresa = validated_data.pop('empresa_admin', None)
         areas = validated_data.pop('areas', [])
-        password = validated_data.pop('password')
+        password = validated_data.pop('password', None)
         usuario = Usuario.objects.create_user(password=password, **validated_data)
         usuario.areas.set(areas)
         if empresa:
@@ -256,6 +261,9 @@ class AdminUsuarioSerializer(serializers.ModelSerializer):
             'nombre': empresa.nombre,
             'activo': empresa.activo,
         }
+
+    def get_invitacion_pendiente(self, obj):
+        return obj.rol == RolUsuario.SUPERVISOR_EMPRESA and not obj.has_usable_password()
 
     def to_representation(self, instance):
         data = super().to_representation(instance)

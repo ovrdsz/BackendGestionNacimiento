@@ -12,6 +12,7 @@ from .views import (
     AdminEmpresaDetailView,
     AdminUsuariosListView,
     AdminUsuarioDetailView,
+    AdminUsuarioInvitacionView,
 )
 
 urlpatterns = [
@@ -40,4 +41,5 @@ urlpatterns = [
     path('configuracion/admin/empresas/<str:pk>/', AdminEmpresaDetailView.as_view(), name='config-admin-empresas-detail'),
     path('configuracion/admin/usuarios/', AdminUsuariosListView.as_view(), name='config-admin-usuarios-list'),
     path('configuracion/admin/usuarios/<int:pk>/', AdminUsuarioDetailView.as_view(), name='config-admin-usuarios-detail'),
+    path('configuracion/admin/usuarios/<int:pk>/invitacion/', AdminUsuarioInvitacionView.as_view(), name='config-admin-usuarios-invitacion'),
 ]

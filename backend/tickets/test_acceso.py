@@ -5,6 +5,7 @@ from unittest.mock import patch
 from django.contrib import admin
 from django.core import mail
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import transaction
 from django.test import RequestFactory, override_settings
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
@@ -404,8 +405,9 @@ class AccesoTicketsTests(APITestCase):
     def test_avisos_dinamicos_deduplican_y_respetan_bajas_y_alcance(self):
         for correo in (self.sup2.email.upper(), self.creador.email.upper(), self.otro_creador.email, 'seguimiento@municipio.cl'):
             DestinatarioNotificacion.objects.create(nombre='Avisos', correo=correo)
-        notificar_evento_servicio(self.t1, TipoActuacion.CREACION, 'Creación', actor=self.creador)
-        correos = [c.lower() for c in mail.outbox[-1].to]
+        with self.captureOnCommitCallbacks(execute=True):
+            notificar_evento_servicio(self.t1, TipoActuacion.CREACION, 'Creación', actor=self.creador)
+        correos = [c.lower() for c in mail.outbox[-1].bcc]
         self.assertEqual(set(correos), {self.sup1.email, self.sup2.email, 'seguimiento@municipio.cl'})
         self.assertEqual(len(correos), len(set(correos)))
         nuevo = Usuario.objects.create_user(email='nuevo-supervisor@test.cl', nombre='Nuevo', rol=RolUsuario.SUPERVISOR_EMPRESA)
@@ -415,10 +417,24 @@ class AccesoTicketsTests(APITestCase):
         self.sup2.is_active = False
         self.sup2.save()
         DestinatarioNotificacion.objects.create(nombre='Antiguo', correo=self.sup1.email)
-        notificar_evento_servicio(self.t1, TipoActuacion.RECORDATORIO, 'Recordatorio', actor=self.creador)
-        correos = {c.lower() for c in mail.outbox[-1].to}
+        with self.captureOnCommitCallbacks(execute=True):
+            notificar_evento_servicio(self.t1, TipoActuacion.RECORDATORIO, 'Recordatorio', actor=self.creador)
+        correos = {c.lower() for c in mail.outbox[-1].bcc}
         self.assertEqual(correos, {nuevo.email, 'seguimiento@municipio.cl'})
         self.assertTrue(Notificacion.objects.filter(usuario=nuevo, tipo=TipoActuacion.RECORDATORIO).exists())
+
+    @override_settings(DEBUG=True, EMAIL_REDIRECT_TO='prueba@test.cl')
+    def test_correos_salientes_se_redirigen_al_destinatario_de_prueba(self):
+        with self.captureOnCommitCallbacks(execute=True):
+            notificar_evento_servicio(self.t1, TipoActuacion.CREACION, 'Creación', actor=self.creador)
+        self.assertEqual(mail.outbox[-1].bcc, ['prueba@test.cl'])
+
+    def test_correo_no_se_envia_si_la_transaccion_se_revierte(self):
+        with self.assertRaises(RuntimeError):
+            with transaction.atomic():
+                notificar_evento_servicio(self.t1, TipoActuacion.CREACION, 'Creación', actor=self.creador)
+                raise RuntimeError
+        self.assertFalse(mail.outbox)
 
     def test_cuenta_con_respuestas_se_desactiva_sin_borrar_su_autoria(self):
         Ticket.objects.filter(supervisor=self.perfil2).update(supervisor=None)

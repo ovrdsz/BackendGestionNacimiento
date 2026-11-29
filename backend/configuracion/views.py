@@ -9,6 +9,7 @@ from drf_spectacular.utils import extend_schema
 from usuarios.models import Usuario, RolUsuario
 from usuarios.rut import normalizar_rut
 from usuarios.acceso import es_administrador, es_director
+from usuarios.invitaciones import enviar_invitacion
 from usuarios.permisos import (
     EsAdministradorMunicipal,
     EsAdministradorODirector,
@@ -239,7 +240,13 @@ class AdminUsuariosListView(generics.ListCreateAPIView):
             and serializer.validated_data.get('rol') != RolUsuario.SUPERVISOR_EMPRESA
         ):
             raise PermissionDenied('El director solo puede administrar supervisores de empresa.')
-        serializer.save()
+        usuario = serializer.save()
+        if (
+            usuario.rol == RolUsuario.SUPERVISOR_EMPRESA
+            and usuario.is_active
+            and not usuario.has_usable_password()
+        ):
+            enviar_invitacion(usuario)
 
 
 @extend_schema(summary="Admin: Detalle, modificación y eliminación de usuario")
@@ -272,3 +279,34 @@ class AdminUsuarioDetailView(generics.RetrieveUpdateDestroyAPIView):
             instance.delete()
         except ProtectedError:
             raise ValidationError({'detail': 'La cuenta tiene historial asociado y no puede eliminarse. Desactívala para conservar la trazabilidad.'})
+
+
+@extend_schema(summary="Admin: Reenviar invitación a supervisor")
+class AdminUsuarioInvitacionView(APIView):
+    permission_classes = [EsAdministradorODirector]
+
+    def post(self, request, pk):
+        usuario = Usuario.objects.filter(
+            pk=pk, rol=RolUsuario.SUPERVISOR_EMPRESA,
+        ).first()
+        if not usuario:
+            return Response(
+                {'detail': 'Supervisor no encontrado.'},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        if usuario.has_usable_password():
+            return Response(
+                {'detail': 'La cuenta ya tiene una contraseña.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if not usuario.is_active:
+            return Response(
+                {'detail': 'Activa la cuenta antes de reenviar la invitación.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # Cambiar el hash unusable invalida los enlaces anteriores.
+        usuario.set_unusable_password()
+        usuario.save(update_fields=['password'])
+        enviar_invitacion(usuario)
+        return Response({'detail': 'Invitación reenviada.'})

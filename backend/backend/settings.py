@@ -205,6 +205,12 @@ DEFAULT_FROM_EMAIL = os.environ.get(
     'Plataforma Fiscalización Nacimiento <no-reply@nacimiento.cl>'
 )
 
+# Solo en desarrollo (DEBUG=1): si tiene valor, todo correo saliente va únicamente a esta dirección.
+EMAIL_REDIRECT_TO = os.environ.get('EMAIL_REDIRECT_TO', '')
+
+# URL pública del frontend para los enlaces de invitación.
+FRONTEND_URL = os.environ.get('FRONTEND_URL', 'http://localhost:3000').rstrip('/')
+
 MAILERS = {
     'default': {
         'BACKEND': os.environ.get(

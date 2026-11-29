@@ -2,6 +2,8 @@ import os
 import tempfile
 from io import StringIO
 
+from django.contrib.auth.tokens import default_token_generator
+from django.core import mail
 from django.core.management import call_command
 from django.test import TestCase, override_settings
 from rest_framework import status
@@ -98,6 +100,71 @@ class AdminUsuariosAPITestCase(APITestCase):
         self.assertTrue(usuario.check_password('password123'))
         self.assertEqual(response.data['rol'], 'MUNICIPAL')
         self.assertEqual(response.data['cargo'], 'INSPECTOR')
+
+    @override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
+    def test_crea_supervisor_sin_password_y_envia_invitacion(self):
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(
+                '/api/configuracion/admin/usuarios/',
+                {
+                    'nombre': 'Supervisor Invitado',
+                    'correo': 'invitado@test.cl',
+                    'rol': 'EMPRESA',
+                    'empresa_rut': self.empresa.rut,
+                    'is_active': True,
+                },
+                format='json',
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        usuario = Usuario.objects.get(email='invitado@test.cl')
+        self.assertFalse(usuario.has_usable_password())
+        self.assertTrue(response.data['invitacion_pendiente'])
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, ['invitado@test.cl'])
+        self.assertIn('/activar-cuenta?uid=', mail.outbox[0].body)
+
+    def test_exige_password_a_usuario_municipal(self):
+        response = self.client.post(
+            '/api/configuracion/admin/usuarios/',
+            {
+                'nombre': 'Inspector sin clave',
+                'correo': 'sin-clave@test.cl',
+                'rut': '12345678-5',
+                'rol': 'MUNICIPAL',
+                'cargo': 'INSPECTOR',
+                'area_id': self.area.id,
+            },
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('password', response.data)
+        self.assertFalse(Usuario.objects.filter(email='sin-clave@test.cl').exists())
+
+    @override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
+    def test_reenvia_invitacion_e_invalida_el_enlace_anterior(self):
+        supervisor = Usuario.objects.create_user(
+            email='pendiente@test.cl',
+            nombre='Supervisor Pendiente',
+            rol=RolUsuario.SUPERVISOR_EMPRESA,
+        )
+        Supervisor.objects.create(usuario=supervisor, empresa=self.empresa)
+        token_anterior = default_token_generator.make_token(supervisor)
+
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(
+                f'/api/configuracion/admin/usuarios/{supervisor.pk}/invitacion/',
+                format='json',
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        supervisor.refresh_from_db()
+        self.assertFalse(
+            default_token_generator.check_token(supervisor, token_anterior)
+        )
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn('/activar-cuenta?uid=', mail.outbox[0].body)
 
     def test_normaliza_rut_de_usuario_al_crear(self):
         response = self.client.post(

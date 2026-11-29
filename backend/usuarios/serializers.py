@@ -74,3 +74,19 @@ class LoginSerializer(serializers.Serializer):
     password = serializers.CharField(
         required=True, write_only=True, max_length=128
     )
+
+
+class RecuperarPasswordSerializer(serializers.Serializer):
+    correo = serializers.EmailField(required=True, max_length=150)
+
+
+class ActivarCuentaSerializer(serializers.Serializer):
+    password = serializers.CharField(write_only=True, min_length=8, max_length=128)
+    password_confirm = serializers.CharField(write_only=True, max_length=128)
+
+    def validate(self, attrs):
+        if attrs['password'] != attrs['password_confirm']:
+            raise serializers.ValidationError({
+                'password_confirm': 'Las contraseñas no coinciden.',
+            })
+        return attrs
