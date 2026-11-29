@@ -64,6 +64,37 @@ No lo ejecutes contra datos reales.
 
 ---
 
+## Respaldos locales
+
+El servicio `backup` guarda cada día a las 02:00 (zona `America/Santiago`) una
+copia de PostgreSQL y de los archivos de `/media` en el volumen `respaldos_data`.
+Conserva los últimos 7 días por defecto; se puede cambiar con
+`RESPALDO_RETENCION_DIAS` en `.env`. La ejecución la programa Ofelia, igual que
+las tareas de vencimientos y correos. Si Ofelia ya estaba corriendo, reinicia
+`cron` una vez para que registre el nuevo trabajo.
+
+Para generar y revisar una copia inmediata:
+
+```bash
+docker compose exec backup sh /usr/local/bin/respaldo.sh
+docker compose exec backup ls -lh /respaldos
+```
+
+Para verificar una copia antes de restaurar:
+
+```bash
+docker compose exec backup sh -c 'pg_restore --list /respaldos/base-*.dump | head'
+docker compose exec backup sh -c 'tar -tzf /respaldos/media-*.tar.gz | head'
+```
+
+La restauración debe hacerse en una mantención controlada, con el frontend
+detenido. Los respaldos quedan en el mismo servidor, por lo que protegen ante
+errores de la aplicación pero no ante la pérdida del host o del disco. En
+producción conviene copiarlos también fuera del servidor y restringir el acceso
+al volumen, porque contienen datos personales y fotografías.
+
+---
+
 ## Conexión con el Frontend (Next.js)
 
 El backend y el frontend se comunican de forma nativa a través de la red Docker compartida `red-muni`.

@@ -42,6 +42,29 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock:ro
     command: daemon --docker
 
+  backup:
+    image: postgres:16-alpine
+    container_name: muni-backup
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      RESPALDO_RETENCION_DIAS: ${RESPALDO_RETENCION_DIAS:-7}
+      TZ: America/Santiago
+    volumes:
+      - media_data:/media:ro
+      - respaldos_data:/respaldos
+      - ./backup/respaldo.sh:/usr/local/bin/respaldo.sh:ro
+    command: ["sleep", "infinity"]
+    depends_on:
+      db:
+        condition: service_healthy
+    labels:
+      ofelia.enabled: "true"
+      ofelia.job-exec.respaldo.schedule: "0 0 2 * * *"
+      ofelia.job-exec.respaldo.command: "sh /usr/local/bin/respaldo.sh"
+
   db:
     image: postgres:16-alpine
     environment:
@@ -60,6 +83,7 @@ services:
 volumes:
   postgres_data:
   media_data:
+  respaldos_data:
 
 networks:
   red-muni:
