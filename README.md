@@ -29,6 +29,10 @@ POSTGRES_HOST=db
 POSTGRES_PORT=5432
 DJANGO_PORT=8000
 DEBUG=1
+SECRET_KEY=replace-with-a-long-random-value
+ALLOWED_HOSTS=localhost,127.0.0.1
+CORS_ALLOWED_ORIGINS=http://localhost:3000
+FRONTEND_URL=http://localhost:3000
 ```
 
 ### 2. Construir y Levantar los Contenedores
@@ -100,6 +104,16 @@ El backend cuenta con documentación OpenAPI 3 generada automáticamente mediant
 ---
 
 ## Pruebas y Tareas Programadas
+
+### Correo y seguridad de acceso
+
+Con `DEBUG=0` son obligatorias `SECRET_KEY`, `ALLOWED_HOSTS`, `FRONTEND_URL` y,
+si se usa SMTP, `EMAIL_HOST_USER` y `EMAIL_HOST_PASSWORD`. En producción los
+correos se encolan en `correos_pendientes` y Ofelia ejecuta
+`python manage.py enviar_correos_pendientes` cada minuto, con reintentos y
+retención de 30 días. Una cuenta se bloquea 15 minutos tras 5 intentos fallidos
+de inicio de sesión, y la recuperación de contraseña permite una solicitud cada
+5 minutos por cuenta.
 
 ### Asignación de áreas municipales (fase 1)
 

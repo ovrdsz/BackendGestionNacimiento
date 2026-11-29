@@ -91,6 +91,20 @@ class Usuario(AbstractBaseUser, PermissionsMixin):
     )
     is_active = models.BooleanField(default=True, verbose_name='Activo')
     is_staff = models.BooleanField(default=False, verbose_name='Es staff (Acceso al panel de administración)')
+    intentos_login_fallidos = models.PositiveSmallIntegerField(
+        default=0,
+        verbose_name='Intentos de inicio de sesión fallidos',
+    )
+    bloqueo_login_hasta = models.DateTimeField(
+        null=True,
+        blank=True,
+        verbose_name='Bloqueo de inicio de sesión hasta',
+    )
+    ultima_recuperacion = models.DateTimeField(
+        null=True,
+        blank=True,
+        verbose_name='Última solicitud de recuperación',
+    )
     created_at = models.DateTimeField(auto_now_add=True, verbose_name='Fecha de registro')
     updated_at = models.DateTimeField(auto_now=True, verbose_name='Última actualización')
 

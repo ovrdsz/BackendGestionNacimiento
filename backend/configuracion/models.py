@@ -79,6 +79,28 @@ class ParametroSistema(models.Model):
         return f"{self.clave} = {self.valor[:30]}"
 
 
+class CorreoPendiente(models.Model):
+    destinatarios = models.JSONField(default=list, verbose_name="Destinatarios")
+    asunto = models.CharField(max_length=255, verbose_name="Asunto")
+    cuerpo = models.TextField(verbose_name="Cuerpo")
+    titulo = models.CharField(max_length=150, default="Aviso de la plataforma", verbose_name="Título")
+    copia_oculta = models.BooleanField(default=True, verbose_name="Enviar en copia oculta")
+    creado_en = models.DateTimeField(auto_now_add=True, db_index=True, verbose_name="Fecha de creación")
+    intentos = models.PositiveSmallIntegerField(default=0, verbose_name="Intentos de envío")
+    proximo_intento = models.DateTimeField(null=True, blank=True, db_index=True, verbose_name="Próximo intento")
+    enviado_en = models.DateTimeField(null=True, blank=True, db_index=True, verbose_name="Enviado en")
+    ultimo_error = models.TextField(blank=True, default="", verbose_name="Último error")
+
+    class Meta:
+        db_table = "correos_pendientes"
+        verbose_name = "Correo pendiente"
+        verbose_name_plural = "Correos pendientes"
+        ordering = ["creado_en"]
+
+    def __str__(self):
+        return self.asunto
+
+
 class RegistroConfiguracion(models.Model):
     clave = models.CharField(max_length=80, db_index=True, verbose_name="Clave")
     valor_anterior = models.TextField(blank=True, default="", verbose_name="Valor anterior")

@@ -27,6 +27,8 @@ services:
       ofelia.job-exec.emitir_recordatorios.command: "python manage.py emitir_recordatorios"
       ofelia.job-exec.avisar_vencimientos_contratos.schedule: "0 40 8 * * *"
       ofelia.job-exec.avisar_vencimientos_contratos.command: "python manage.py avisar_vencimientos_contratos"
+      ofelia.job-exec.enviar_correos_pendientes.schedule: "0 * * * * *"
+      ofelia.job-exec.enviar_correos_pendientes.command: "python manage.py enviar_correos_pendientes"
 
   cron:
     image: mcuadros/ofelia:latest

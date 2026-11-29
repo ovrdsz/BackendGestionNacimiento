@@ -9,7 +9,8 @@ class UsuarioAreaMigrationTests(TransactionTestCase):
         anterior = [('usuarios', '0001_initial')]
         nueva = [('usuarios', '0002_usuario_area')]
         executor = MigrationExecutor(connection)
-        self.addCleanup(lambda: MigrationExecutor(connection).migrate(nueva))
+        destino = executor.loader.graph.leaf_nodes()
+        self.addCleanup(lambda: MigrationExecutor(connection).migrate(destino))
         executor.migrate(anterior)
         UsuarioAnterior = executor.loader.project_state(anterior).apps.get_model('usuarios', 'Usuario')
         password = make_password('Password123!')

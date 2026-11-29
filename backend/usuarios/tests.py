@@ -108,6 +108,25 @@ class AuthTests(TestCase):
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
         self.assertIn('inactiva', response.data['error'])
 
+    def test_bloquea_login_tras_intentos_fallidos(self):
+        url = reverse('auth_login')
+        for _ in range(5):
+            response = self.client.post(
+                url,
+                data={'correo': self.user.email, 'password': 'clave-incorrecta'},
+                content_type='application/json',
+            )
+            self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+        response = self.client.post(
+            url,
+            data={'correo': self.user.email, 'password': 'Password123!'},
+            content_type='application/json',
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+        self.assertIn('Demasiados intentos', response.data['error'])
+
 
 class PanelTecnicoTests(TestCase):
     def test_director_staff_no_puede_administrar_cuentas_en_django_admin(self):
@@ -193,6 +212,17 @@ class InvitacionSupervisorTests(TestCase):
         response = self.client.post(
             self.url(),
             {'password': 'Password123!', 'password_confirm': 'OtraClave123!'},
+            content_type='application/json',
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.supervisor.refresh_from_db()
+        self.assertFalse(self.supervisor.has_usable_password())
+
+    def test_rechaza_password_numerica(self):
+        response = self.client.post(
+            self.url(),
+            {'password': '12345678', 'password_confirm': '12345678'},
             content_type='application/json',
         )
 
@@ -307,4 +337,16 @@ class RecuperacionPasswordTests(TestCase):
             self.client.get(self.url(token)).status_code,
             status.HTTP_400_BAD_REQUEST,
         )
+
+    def test_rechaza_password_numerica(self):
+        token = token_recuperacion.make_token(self.usuario)
+        response = self.client.post(
+            self.url(token),
+            {'password': '12345678', 'password_confirm': '12345678'},
+            content_type='application/json',
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.usuario.refresh_from_db()
+        self.assertTrue(self.usuario.check_password('Password123!'))
 

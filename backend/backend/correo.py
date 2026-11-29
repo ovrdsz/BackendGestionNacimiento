@@ -6,6 +6,9 @@ from pathlib import Path
 from django.conf import settings
 from django.core.mail import EmailMultiAlternatives
 from django.db import transaction
+from django.utils import timezone
+
+from configuracion.models import CorreoPendiente
 
 logger = logging.getLogger(__name__)
 
@@ -86,22 +89,46 @@ def _cuerpo_html(titulo, texto):
 
 
 def _enviar(destinatarios, asunto, cuerpo, titulo, copia_oculta):
+    mensaje = EmailMultiAlternatives(
+        subject=asunto,
+        body=f'{cuerpo}\n\n{FIRMA}',
+        from_email=getattr(settings, 'DEFAULT_FROM_EMAIL', 'no-reply@nacimiento.cl'),
+        **({'bcc': destinatarios} if copia_oculta else {'to': destinatarios}),
+    )
+    mensaje.attach_alternative(_cuerpo_html(titulo, cuerpo), 'text/html')
+    logo = MIMEPart()
+    logo.set_content(LOGO_PATH.read_bytes(), maintype='image', subtype='png')
+    logo.add_header('Content-ID', f'<{LOGO_CID}>')
+    logo.add_header('Content-Disposition', 'inline', filename='logo-municipalidad.png')
+    mensaje.attach(logo)
+    mensaje.send(fail_silently=False)
+
+
+def _enviar_seguro(destinatarios, asunto, cuerpo, titulo, copia_oculta):
     try:
-        mensaje = EmailMultiAlternatives(
-            subject=asunto,
-            body=f'{cuerpo}\n\n{FIRMA}',
-            from_email=getattr(settings, 'DEFAULT_FROM_EMAIL', 'no-reply@nacimiento.cl'),
-            **({'bcc': destinatarios} if copia_oculta else {'to': destinatarios}),
-        )
-        mensaje.attach_alternative(_cuerpo_html(titulo, cuerpo), 'text/html')
-        logo = MIMEPart()
-        logo.set_content(LOGO_PATH.read_bytes(), maintype='image', subtype='png')
-        logo.add_header('Content-ID', f'<{LOGO_CID}>')
-        logo.add_header('Content-Disposition', 'inline', filename='logo-municipalidad.png')
-        mensaje.attach(logo)
-        mensaje.send(fail_silently=False)
+        _enviar(destinatarios, asunto, cuerpo, titulo, copia_oculta)
     except Exception:
-        logger.exception('No se pudo enviar el correo de notificación')
+        logger.exception('No se pudo enviar el correo de notificación: %s', asunto)
+
+
+def _envio_directo():
+    """Desarrollo y pruebas envían al momento; producción usa la cola persistente."""
+    backend = settings.MAILERS.get('default', {}).get('BACKEND', '')
+    return settings.DEBUG or 'locmem' in backend or 'console' in backend
+
+
+def _encolar(destinatarios, asunto, cuerpo, titulo, copia_oculta):
+    try:
+        CorreoPendiente.objects.create(
+            destinatarios=destinatarios,
+            asunto=asunto,
+            cuerpo=cuerpo,
+            titulo=titulo,
+            copia_oculta=copia_oculta,
+            proximo_intento=timezone.now(),
+        )
+    except Exception:
+        logger.exception('No se pudo encolar el correo de notificación: %s', asunto)
 
 
 def enviar_correo(
@@ -114,6 +141,10 @@ def enviar_correo(
         return
     if settings.DEBUG and getattr(settings, 'EMAIL_REDIRECT_TO', ''):
         destinatarios = [settings.EMAIL_REDIRECT_TO]
-    transaction.on_commit(
-        lambda: _enviar(destinatarios, asunto, cuerpo, titulo, copia_oculta)
-    )
+    if _envio_directo():
+        transaction.on_commit(
+            lambda: _enviar_seguro(destinatarios, asunto, cuerpo, titulo, copia_oculta)
+        )
+        return
+    # La cola se guarda en la misma transacción: si la operación se revierte, no se envía.
+    _encolar(destinatarios, asunto, cuerpo, titulo, copia_oculta)

@@ -1,6 +1,10 @@
-from django.contrib.auth import authenticate
+from datetime import timedelta
+
+from django.contrib.auth.password_validation import validate_password
 from django.contrib.auth.tokens import default_token_generator
-from django.core.cache import cache
+from django.core.exceptions import ValidationError as ErrorValidacion
+from django.db.models import F, Q
+from django.utils import timezone
 from django.utils.http import urlsafe_base64_decode
 from drf_spectacular.utils import OpenApiResponse, extend_schema
 from rest_framework import status
@@ -21,10 +25,23 @@ from .serializers import (
     UsuarioSerializer,
 )
 
-COOLDOWN_RECUPERACION = 60
+COOLDOWN_RECUPERACION = 300
+MAX_INTENTOS_LOGIN = 5
+BLOQUEO_LOGIN_MINUTOS = 15
 MENSAJE_RECUPERACION = (
     "Si el correo está registrado, te enviamos un enlace para restablecer tu contraseña."
 )
+
+
+def _validar_password(password, usuario):
+    try:
+        validate_password(password, usuario)
+    except ErrorValidacion as error:
+        return Response(
+            {"detail": " ".join(error.messages)},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    return None
 
 
 class LoginView(APIView):
@@ -63,7 +80,27 @@ class LoginView(APIView):
                 status=status.HTTP_401_UNAUTHORIZED,
             )
 
+        ahora = timezone.now()
+        if user.bloqueo_login_hasta and user.bloqueo_login_hasta > ahora:
+            return Response(
+                {
+                    "error": (
+                        "Demasiados intentos fallidos. Espera unos minutos e intenta nuevamente."
+                    )
+                },
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
+
         if not user.check_password(password):
+            Usuario.objects.filter(pk=user.pk).update(
+                intentos_login_fallidos=F('intentos_login_fallidos') + 1
+            )
+            user.refresh_from_db(fields=['intentos_login_fallidos'])
+            if user.intentos_login_fallidos >= MAX_INTENTOS_LOGIN:
+                Usuario.objects.filter(pk=user.pk).update(
+                    intentos_login_fallidos=0,
+                    bloqueo_login_hasta=ahora + timedelta(minutes=BLOQUEO_LOGIN_MINUTOS),
+                )
             return Response(
                 {"error": "Correo o contraseña incorrectos."},
                 status=status.HTTP_401_UNAUTHORIZED,
@@ -73,6 +110,12 @@ class LoginView(APIView):
             return Response(
                 {"error": "Tu cuenta está inactiva. Contacta al administrador."},
                 status=status.HTTP_403_FORBIDDEN,
+            )
+
+        if user.intentos_login_fallidos or user.bloqueo_login_hasta:
+            Usuario.objects.filter(pk=user.pk).update(
+                intentos_login_fallidos=0,
+                bloqueo_login_hasta=None,
             )
 
         refresh = RefreshToken.for_user(user)
@@ -172,6 +215,9 @@ class ActivarCuentaView(APIView):
         serializer = ActivarCuentaSerializer(data=request.data)
         if not serializer.is_valid():
             return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        error_password = _validar_password(serializer.validated_data["password"], usuario)
+        if error_password:
+            return error_password
 
         usuario.set_password(serializer.validated_data["password"])
         usuario.save(update_fields=["password"])
@@ -205,12 +251,12 @@ class SolicitarRecuperacionView(APIView):
         correo = serializer.validated_data["correo"]
         usuario = Usuario.objects.filter(email__iexact=correo).first()
         if usuario and usuario.is_active and usuario.has_usable_password():
-            # shortcut: cooldown por proceso (LocMemCache); usar cache compartida con varios workers.
-            if cache.add(
-                f"recuperacion-contrasena:{usuario.pk}",
-                True,
-                COOLDOWN_RECUPERACION,
-            ):
+            ahora = timezone.now()
+            desde = ahora - timedelta(seconds=COOLDOWN_RECUPERACION)
+            actualizado = Usuario.objects.filter(pk=usuario.pk).filter(
+                Q(ultima_recuperacion__isnull=True) | Q(ultima_recuperacion__lte=desde)
+            ).update(ultima_recuperacion=ahora)
+            if actualizado:
                 enviar_recuperacion(usuario)
 
         return Response({"detail": MENSAJE_RECUPERACION})
@@ -273,6 +319,9 @@ class RestablecerPasswordView(APIView):
         serializer = ActivarCuentaSerializer(data=request.data)
         if not serializer.is_valid():
             return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        error_password = _validar_password(serializer.validated_data["password"], usuario)
+        if error_password:
+            return error_password
 
         usuario.set_password(serializer.validated_data["password"])
         usuario.save(update_fields=["password"])

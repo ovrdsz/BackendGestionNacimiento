@@ -14,6 +14,8 @@ import os
 from datetime import timedelta
 from pathlib import Path
 
+from django.core.exceptions import ImproperlyConfigured
+
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -21,13 +23,30 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/6.1/howto/deployment/checklist/
 
-# SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = 'django-insecure-kbzlt#99=059&brl=#ld6!c8se-v+g1ljz9y+mrm=ncd9@#(@j'
-
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = os.environ.get("DEBUG", "1") == "1"
+# El valor seguro por defecto es producción; en desarrollo define DEBUG=1.
+DEBUG = os.environ.get("DEBUG", "0") == "1"
 
-ALLOWED_HOSTS = ['*'] if DEBUG else os.environ.get("ALLOWED_HOSTS", "").split(",")
+# En producción la clave debe venir del entorno; el valor fijo queda solo para desarrollo.
+if DEBUG:
+    SECRET_KEY = os.environ.get(
+        'SECRET_KEY',
+        'django-insecure-solo-desarrollo-cambia-esta-clave',
+    )
+    ALLOWED_HOSTS = ['*']
+else:
+    SECRET_KEY = os.environ.get('SECRET_KEY', '').strip()
+    if not SECRET_KEY or SECRET_KEY == 'replace-with-a-long-random-value':
+        raise ImproperlyConfigured(
+            'Define SECRET_KEY en el entorno cuando DEBUG=0 (no uses el valor de ejemplo).'
+        )
+    ALLOWED_HOSTS = [
+        host.strip()
+        for host in os.environ.get('ALLOWED_HOSTS', '').split(',')
+        if host.strip()
+    ]
+    if not ALLOWED_HOSTS:
+        raise ImproperlyConfigured('Define ALLOWED_HOSTS en el entorno cuando DEBUG=0.')
 
 
 # Application definition
@@ -156,10 +175,17 @@ MEDIA_ROOT = BASE_DIR / "media"
 # CORS configuration
 CORS_ALLOW_ALL_ORIGINS = DEBUG
 CORS_ALLOWED_ORIGINS = [
-    "http://localhost:3000",
-    "http://127.0.0.1:3000",
+    origen.strip()
+    for origen in os.environ.get(
+        'CORS_ALLOWED_ORIGINS',
+        'http://localhost:3000,http://127.0.0.1:3000' if DEBUG else '',
+    ).split(',')
+    if origen.strip()
 ]
 CORS_ALLOW_CREDENTIALS = True
+
+# No filtrar enlaces con tokens hacia otros sitios.
+SECURE_REFERRER_POLICY = 'no-referrer'
 
 
 # Django REST Framework
@@ -209,20 +235,40 @@ DEFAULT_FROM_EMAIL = os.environ.get(
 EMAIL_REDIRECT_TO = os.environ.get('EMAIL_REDIRECT_TO', '')
 
 # URL pública del frontend para los enlaces de invitación.
-FRONTEND_URL = os.environ.get('FRONTEND_URL', 'http://localhost:3000').rstrip('/')
+FRONTEND_URL = os.environ.get(
+    'FRONTEND_URL',
+    'http://localhost:3000' if DEBUG else '',
+).rstrip('/')
+if not FRONTEND_URL:
+    raise ImproperlyConfigured('Define FRONTEND_URL en el entorno cuando DEBUG=0.')
+
+EMAIL_TIMEOUT_CONFIG = int(os.environ.get('EMAIL_TIMEOUT', '10'))
+EMAIL_BACKEND_CONFIG = os.environ.get(
+    'EMAIL_BACKEND',
+    'django.core.mail.backends.console.EmailBackend' if DEBUG else 'django.core.mail.backends.smtp.EmailBackend',
+)
+EMAIL_HOST_USER_CONFIG = os.environ.get('EMAIL_HOST_USER', '')
+EMAIL_HOST_PASSWORD_CONFIG = os.environ.get('EMAIL_HOST_PASSWORD', '')
+
+if (
+    not DEBUG
+    and EMAIL_BACKEND_CONFIG.endswith('smtp.EmailBackend')
+    and (not EMAIL_HOST_USER_CONFIG or not EMAIL_HOST_PASSWORD_CONFIG)
+):
+    raise ImproperlyConfigured(
+        'Define EMAIL_HOST_USER y EMAIL_HOST_PASSWORD en el entorno cuando DEBUG=0.'
+    )
 
 MAILERS = {
     'default': {
-        'BACKEND': os.environ.get(
-            'EMAIL_BACKEND',
-            'django.core.mail.backends.console.EmailBackend' if DEBUG else 'django.core.mail.backends.smtp.EmailBackend'
-        ),
+        'BACKEND': EMAIL_BACKEND_CONFIG,
         'OPTIONS': {
             'host': os.environ.get('EMAIL_HOST', 'smtp.office365.com'),
             'port': int(os.environ.get('EMAIL_PORT', 587)),
             'use_tls': os.environ.get('EMAIL_USE_TLS', '1') == '1',
-            'username': os.environ.get('EMAIL_HOST_USER', ''),
-            'password': os.environ.get('EMAIL_HOST_PASSWORD', ''),
+            'username': EMAIL_HOST_USER_CONFIG,
+            'password': EMAIL_HOST_PASSWORD_CONFIG,
+            'timeout': EMAIL_TIMEOUT_CONFIG,
         },
     },
 }

@@ -10,7 +10,11 @@ class EquipoContratoMigrationTests(TransactionTestCase):
         executor = MigrationExecutor(connection)
         destino = executor.loader.graph.leaf_nodes()
         self.addCleanup(lambda: MigrationExecutor(connection).migrate(destino))
-        anterior = [('contratos', '0004_alter_contrato_dias_respuesta_ticket'), ('tickets', '0004_alter_ticket_supervisor')]
+        anterior = [
+            ('contratos', '0004_alter_contrato_dias_respuesta_ticket'),
+            ('tickets', '0004_alter_ticket_supervisor'),
+            ('usuarios', '0004_alter_usuario_area'),
+        ]
         executor.migrate(anterior)
         apps = executor.loader.project_state(anterior).apps
         usuario = apps.get_model('usuarios', 'Usuario').objects.create(email='historico@test.cl', nombre='Autor histórico', rol='supervisor_empresa')

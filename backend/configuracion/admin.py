@@ -2,6 +2,7 @@ from django.contrib import admin
 
 from .models import (
     Area,
+    CorreoPendiente,
     ParametroSistema,
     Prioridad,
     DestinatarioNotificacion,
@@ -34,6 +35,17 @@ class DestinatarioNotificacionAdmin(admin.ModelAdmin):
 class ParametroSistemaAdmin(admin.ModelAdmin):
     list_display = ('clave', 'valor', 'descripcion', 'updated_at')
     search_fields = ('clave', 'descripcion')
+
+
+@admin.register(CorreoPendiente)
+class CorreoPendienteAdmin(admin.ModelAdmin):
+    list_display = ('asunto', 'creado_en', 'enviado_en', 'intentos', 'proximo_intento')
+    list_filter = ('enviado_en', 'intentos')
+    search_fields = ('asunto',)
+    readonly_fields = (
+        'destinatarios', 'asunto', 'cuerpo', 'titulo', 'copia_oculta',
+        'creado_en', 'intentos', 'proximo_intento', 'enviado_en', 'ultimo_error',
+    )
 
 
 @admin.register(RegistroConfiguracion)
