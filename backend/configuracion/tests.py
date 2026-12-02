@@ -944,3 +944,15 @@ class BorrarDatosCommandTestCase(TestCase):
 
             self.assertFalse(os.path.exists(os.path.join(temp_media, "adjuntos_tickets")))
             self.assertFalse(os.path.exists(os.path.join(temp_media, "borradores")))
+
+
+class BasicCommandTestCase(TestCase):
+    def test_crea_admin_areas_y_prioridades_y_se_puede_repetir(self):
+        call_command("basic", stdout=StringIO())
+        call_command("basic", stdout=StringIO())
+
+        admin = Usuario.objects.get(email="admin@nacimiento.cl")
+        self.assertTrue(admin.is_superuser)
+        self.assertTrue(admin.check_password("admin1234"))
+        self.assertEqual(Area.objects.count(), 6)
+        self.assertEqual(Prioridad.objects.count(), 5)
