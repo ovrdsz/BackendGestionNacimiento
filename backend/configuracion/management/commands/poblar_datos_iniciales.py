@@ -9,7 +9,14 @@ from django.utils import timezone
 
 from usuarios.models import RolUsuario, Usuario
 from configuracion.models import Area, Prioridad, ParametroSistema
-from contratos.models import Empresa, Contrato, OrdenCompra, Supervisor, EstadoOrdenCompra
+from contratos.models import (
+    Empresa,
+    Contrato,
+    HistorialMontoContrato,
+    OrdenCompra,
+    Supervisor,
+    EstadoOrdenCompra,
+)
 from tickets.models import (
     BorradorTicket,
     Ticket,
@@ -52,7 +59,7 @@ class Command(BaseCommand):
 
             usuarios = self._preparar_usuarios(areas)
             empresas, supervisores, contratos = self._crear_contratos(
-                areas, usuarios["supervisores"]
+                areas, usuarios["supervisores"], usuarios["admin"]
             )
             self._crear_tickets(
                 hoy=timezone.localdate(),
@@ -261,21 +268,64 @@ class Command(BaseCommand):
             )
         return usuario
 
-    def _crear_contratos(self, areas, usuarios_supervisores):
+    def _crear_contratos(self, areas, usuarios_supervisores, usuario_admin=None):
         empresas_info = [
-            ("76.123.456-7", "Constructora Los Andes SpA", "contacto@losandes.cl"),
-            ("77.890.123-4", "Servicios Integrales Verde Sur SpA", "contacto@verdesur.cl"),
-            ("78.456.789-0", "Pavimentos Urbanos Ltda.", "contacto@pavimentosurbanos.cl"),
-            ("79.567.890-1", "Mantención Vial del Centro Ltda.", "contacto@mvcentro.cl"),
+            {
+                "rut": "76.123.456-7",
+                "nombre": "Constructora Los Andes SpA",
+                "email_contacto": "contacto@losandes.cl",
+                "direccion_comercial": "Av. Bernardo O'Higgins 1240, Nacimiento",
+                "direccion_base": "Oficina de obra, Camino a San Ramón Km 3, Nacimiento",
+                "contacto_administrador_nombre": "Rodrigo Salazar",
+                "contacto_administrador_correo": "rodrigo.salazar@losandes.cl",
+                "contacto_administrador_telefono": "+56 9 4412 8731",
+                "contacto_supervisor_nombre": "Patricia Muñoz",
+                "contacto_supervisor_correo": "losandes@nacimiento.cl",
+                "contacto_supervisor_telefono": "+56 9 5518 2204",
+            },
+            {
+                "rut": "77.890.123-4",
+                "nombre": "Servicios Integrales Verde Sur SpA",
+                "email_contacto": "contacto@verdesur.cl",
+                "direccion_comercial": "Camino a Las Viñas 87, Nacimiento",
+                "direccion_base": "Base de operaciones, Sector El Arenal, Nacimiento",
+                "contacto_administrador_nombre": "Camila Fuentes",
+                "contacto_administrador_correo": "camila.fuentes@verdesur.cl",
+                "contacto_administrador_telefono": "+56 9 4321 7788",
+                "contacto_supervisor_nombre": "Andrea Rojas",
+                "contacto_supervisor_correo": "verdesur@nacimiento.cl",
+                "contacto_supervisor_telefono": "+56 9 6120 4471",
+            },
+            {
+                "rut": "78.456.789-0",
+                "nombre": "Pavimentos Urbanos Ltda.",
+                "email_contacto": "contacto@pavimentosurbanos.cl",
+                "direccion_comercial": "Av. Los Carrera 2190, Nacimiento",
+                "direccion_base": "Planta de áridos, Ruta 156 Km 4, Nacimiento",
+                "contacto_administrador_nombre": "Marcelo Torres",
+                "contacto_administrador_correo": "marcelo.torres@pavimentosurbanos.cl",
+                "contacto_administrador_telefono": "+56 9 3874 1150",
+                "contacto_supervisor_nombre": "Carlos Herrera",
+                "contacto_supervisor_correo": "pavimentos@nacimiento.cl",
+                "contacto_supervisor_telefono": "+56 9 7240 6632",
+            },
+            {
+                "rut": "79.567.890-1",
+                "nombre": "Mantención Vial del Centro Ltda.",
+                "email_contacto": "contacto@mvcentro.cl",
+                "direccion_comercial": "Calle San Martín 455, Nacimiento",
+                "direccion_base": "Base de mantención, Sector Estación, Nacimiento",
+                "contacto_administrador_nombre": "Daniela Soto",
+                "contacto_administrador_correo": "daniela.soto@mvcentro.cl",
+                "contacto_administrador_telefono": "+56 9 5093 8826",
+                "contacto_supervisor_nombre": "Felipe Contreras",
+                "contacto_supervisor_correo": "mvcentro@nacimiento.cl",
+                "contacto_supervisor_telefono": "+56 9 6645 3017",
+            },
         ]
         empresas = {}
-        for rut, nombre, email in empresas_info:
-            empresas[rut] = Empresa.objects.create(
-                rut=rut,
-                nombre=nombre,
-                email_contacto=email,
-                activo=True,
-            )
+        for info in empresas_info:
+            empresas[info["rut"]] = Empresa.objects.create(activo=True, **info)
 
         supervisores = {
             rut: Supervisor.objects.create(
@@ -290,30 +340,75 @@ class Command(BaseCommand):
 
         hoy = timezone.localdate()
         contratos_data = [
-            ("CT-2024-018", "Mantención de Vías Urbanas y Veredas", "76.123.456-7", 5),
-            ("CT-2025-027", "Repavimentación Sector Central", "78.456.789-0", 3),
-            ("CT-2025-031", "Conservación de Áreas Verdes y Ornato", "77.890.123-4", 5),
-            ("CT-2026-001", "Demarcación y Señalética Comunal", "79.567.890-1", 2),
+            {
+                "codigo": "CT-2024-018",
+                "nombre": "Mantención de Vías Urbanas y Veredas",
+                "empresa_rut": "76.123.456-7",
+                "dias": 5,
+                "id_licitacion": "1050-12-LR24",
+                "monto_actual": 45800000,
+                "monto_anterior": 43100000,
+                "motivo": "Reajuste IPC 2026",
+            },
+            {
+                "codigo": "CT-2025-027",
+                "nombre": "Repavimentación Sector Central",
+                "empresa_rut": "78.456.789-0",
+                "dias": 3,
+                "id_licitacion": "2380-45-LP25",
+                "monto_actual": 28450000,
+                "monto_anterior": 27200000,
+                "motivo": "Reajuste IPC 2026",
+            },
+            {
+                "codigo": "CT-2025-031",
+                "nombre": "Conservación de Áreas Verdes y Ornato",
+                "empresa_rut": "77.890.123-4",
+                "dias": 5,
+                "id_licitacion": "3120-18-LR25",
+                "monto_actual": 19750000,
+                "monto_anterior": 18900000,
+                "motivo": "Modificación de contrato por mayor superficie",
+            },
+            {
+                "codigo": "CT-2026-001",
+                "nombre": "Demarcación y Señalética Comunal",
+                "empresa_rut": "79.567.890-1",
+                "dias": 2,
+                "id_licitacion": "4015-22-LP26",
+                "monto_actual": 12300000,
+                "monto_anterior": 11800000,
+                "motivo": "Reajuste IPC 2026",
+            },
         ]
         contratos = {}
-        for codigo, nombre, empresa_rut, dias in contratos_data:
+        for datos in contratos_data:
             contrato = Contrato.objects.create(
-                codigo=codigo,
-                nombre=nombre,
-                empresa=empresas[empresa_rut],
+                codigo=datos["codigo"],
+                id_licitacion=datos["id_licitacion"],
+                nombre=datos["nombre"],
+                empresa=empresas[datos["empresa_rut"]],
                 fecha_inicio=hoy - timedelta(days=180),
                 fecha_termino=hoy + timedelta(days=180),
-                dias_respuesta_ticket=dias,
+                monto_actual=datos["monto_actual"],
+                dias_respuesta_ticket=datos["dias"],
                 activo=True,
             )
             OrdenCompra.objects.create(
                 contrato=contrato,
-                codigo=f"OC-{codigo[3:]}-01",
+                codigo=f"OC-{datos['codigo'][3:]}-01",
                 monto=18500000,
                 fecha=hoy - timedelta(days=90),
                 estado=EstadoOrdenCompra.EMITIDA,
             )
-            contratos[codigo] = contrato
+            HistorialMontoContrato.objects.create(
+                contrato=contrato,
+                monto_anterior=datos["monto_anterior"],
+                monto_nuevo=datos["monto_actual"],
+                motivo=datos["motivo"],
+                usuario=usuario_admin,
+            )
+            contratos[datos["codigo"]] = contrato
         return empresas, supervisores, contratos
 
     def _crear_tickets(self, hoy, prioridades, areas, usuarios, empresas, supervisores, contratos):

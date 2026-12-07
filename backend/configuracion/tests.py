@@ -842,6 +842,20 @@ class PoblarDatosInicialesTestCase(TestCase):
             self.assertEqual(BorradorTicket.objects.count(), 0)
             self.assertFalse(Empresa.objects.filter(rut='11111111-1').exists())
 
+            empresa_demo = Empresa.objects.get(rut='76.123.456-7')
+            self.assertEqual(
+                empresa_demo.contacto_administrador_correo,
+                'rodrigo.salazar@losandes.cl',
+            )
+            contrato_demo = Contrato.objects.get(codigo='CT-2024-018')
+            self.assertEqual(contrato_demo.id_licitacion, '1050-12-LR24')
+            self.assertEqual(str(contrato_demo.monto_actual), '45800000.00')
+            self.assertEqual(contrato_demo.historial_montos.count(), 1)
+            self.assertEqual(
+                contrato_demo.historial_montos.get().motivo,
+                'Reajuste IPC 2026',
+            )
+
             estados = {estado: Ticket.objects.filter(estado=estado).count() for estado in EstadoTicket.values}
             self.assertEqual(estados[EstadoTicket.ABIERTO], 2)
             self.assertEqual(estados[EstadoTicket.RESPONDIDO], 2)

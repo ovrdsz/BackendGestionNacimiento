@@ -5,8 +5,13 @@ from django.utils import timezone
 from rest_framework import generics, status
 from rest_framework.permissions import BasePermission, IsAuthenticated, SAFE_METHODS
 from rest_framework.response import Response
+from rest_framework.views import APIView
 from drf_spectacular.utils import extend_schema, OpenApiParameter, OpenApiTypes
 
+from configuracion.servicios import (
+    codigo_contrato_automatico,
+    plantilla_codigo_contrato,
+)
 from usuarios.models import RolUsuario
 from usuarios.acceso import empresa_supervisor_id
 from usuarios.permisos import LecturaAutenticadaOAdministrador
@@ -24,6 +29,17 @@ from .notificaciones import notificar_actualizacion_contrato
 class SupervisorSoloLectura(BasePermission):
     def has_permission(self, request, view):
         return request.user.rol != RolUsuario.SUPERVISOR_EMPRESA or request.method in SAFE_METHODS
+
+
+@extend_schema(summary="Configuración de códigos de contrato")
+class ContratoConfiguracionView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        return Response({
+            'codigo_automatico': codigo_contrato_automatico(),
+            'codigo_plantilla': plantilla_codigo_contrato(),
+        })
 
 
 @extend_schema(summary="Listar y crear empresas contratistas")

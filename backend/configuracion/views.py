@@ -29,6 +29,8 @@ from .serializers import (
     ConfiguracionSistemaSerializer,
 )
 from .servicios import (
+    codigo_contrato_automatico,
+    plantilla_codigo_contrato,
     dias_anticipacion_contrato,
     dias_anticipacion_ticket,
     dias_maximos_postergacion,
@@ -43,6 +45,8 @@ from .servicios import (
 
 CLAVES_CONFIGURACION = {
     'permitir_modificar_fecha': 'permitir_modificar_fecha',
+    'codigo_contrato_automatico': 'CODIGO_CONTRATO_AUTOMATICO',
+    'plantilla_codigo_contrato': 'PLANTILLA_CODIGO_CONTRATO',
     'dias_anticipacion_contrato': 'DIAS_ANTICIPACION_CONTRATO',
     'repetir_avisos_contrato': 'REPETIR_AVISOS_CONTRATO',
     'frecuencia_avisos_contrato_dias': 'FRECUENCIA_AVISOS_CONTRATO_DIAS',
@@ -55,6 +59,8 @@ CLAVES_CONFIGURACION = {
 
 DESCRIPCIONES_CONFIGURACION = {
     'permitir_modificar_fecha': 'Permite modificar la fecha de observación',
+    'codigo_contrato_automatico': 'Genera automáticamente el código de los contratos nuevos',
+    'plantilla_codigo_contrato': 'Plantilla del código de contrato, con {YYYY} y {SEQ:n}',
     'dias_anticipacion_contrato': 'Días de anticipación para avisar el vencimiento de contratos',
     'repetir_avisos_contrato': 'Repite los avisos de vencimiento de contratos',
     'frecuencia_avisos_contrato_dias': 'Días entre avisos repetidos de vencimiento de contratos',
@@ -69,6 +75,8 @@ DESCRIPCIONES_CONFIGURACION = {
 def estado_configuracion():
     return {
         'permitir_modificar_fecha': modificacion_fecha_habilitada(),
+        'codigo_contrato_automatico': codigo_contrato_automatico(),
+        'plantilla_codigo_contrato': plantilla_codigo_contrato(),
         'dias_anticipacion_contrato': dias_anticipacion_contrato(),
         'repetir_avisos_contrato': repetir_avisos_contrato(),
         'frecuencia_avisos_contrato_dias': frecuencia_avisos_contrato_dias(),

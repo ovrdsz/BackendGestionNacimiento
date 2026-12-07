@@ -1,5 +1,6 @@
 from django.conf import settings
 from django.core.exceptions import ValidationError
+from django.core.validators import MinValueValidator
 from django.db import models
 from django.utils import timezone
 
@@ -15,6 +16,14 @@ class Empresa(models.Model):
     nombre = models.CharField(max_length=200, verbose_name="Razón social / Nombre")
     email_contacto = models.EmailField(max_length=150, blank=True, null=True, verbose_name="Correo de contacto")
     telefono = models.CharField(max_length=30, blank=True, null=True, verbose_name="Teléfono")
+    direccion_comercial = models.CharField(max_length=250, blank=True, null=True, verbose_name="Dirección comercial")
+    direccion_base = models.CharField(max_length=250, blank=True, null=True, verbose_name="Dirección base Nacimiento")
+    contacto_administrador_nombre = models.CharField(max_length=150, blank=True, null=True, verbose_name="Administrador de contrato / jefe zonal")
+    contacto_administrador_correo = models.EmailField(max_length=150, blank=True, null=True, verbose_name="Correo del administrador de contrato / jefe zonal")
+    contacto_administrador_telefono = models.CharField(max_length=30, blank=True, null=True, verbose_name="Teléfono del administrador de contrato / jefe zonal")
+    contacto_supervisor_nombre = models.CharField(max_length=150, blank=True, null=True, verbose_name="Supervisor (contraparte local)")
+    contacto_supervisor_correo = models.EmailField(max_length=150, blank=True, null=True, verbose_name="Correo del supervisor (contraparte local)")
+    contacto_supervisor_telefono = models.CharField(max_length=30, blank=True, null=True, verbose_name="Teléfono del supervisor (contraparte local)")
     activo = models.BooleanField(default=True, verbose_name="Activo")
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="Fecha de registro")
     updated_at = models.DateTimeField(auto_now=True, verbose_name="Última actualización")
@@ -87,6 +96,12 @@ class Contrato(models.Model):
         verbose_name="Código del contrato",
         help_text="Ej. CT-2026-001",
     )
+    id_licitacion = models.CharField(
+        max_length=100,
+        blank=True,
+        default="",
+        verbose_name="ID de licitación",
+    )
     nombre = models.CharField(max_length=250, verbose_name="Nombre del contrato")
     empresa = models.ForeignKey(
         Empresa,
@@ -96,6 +111,15 @@ class Contrato(models.Model):
     )
     fecha_inicio = models.DateField(verbose_name="Fecha de inicio")
     fecha_termino = models.DateField(verbose_name="Fecha de término")
+    monto_actual = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(0)],
+        verbose_name="Monto actualizado",
+        help_text="Monto vigente del contrato, actualizado por reajustes o modificaciones.",
+    )
     dias_respuesta_ticket = models.PositiveIntegerField(
         default=5,
         verbose_name="Plazo referencial de respuesta (días hábiles)",
@@ -127,7 +151,7 @@ class Contrato(models.Model):
         if anterior:
             for campo in ('codigo', 'nombre', 'empresa_id', 'fecha_inicio', 'dias_respuesta_ticket', 'activo'):
                 if getattr(self, campo) != getattr(anterior, campo):
-                    raise ValidationError({campo.removesuffix('_id'): 'En un contrato registrado solo se permite extender la fecha de término.'})
+                    raise ValidationError({campo.removesuffix('_id'): 'En un contrato registrado solo se permite extender la fecha de término y actualizar el ID de licitación o el monto.'})
             if self.fecha_termino < anterior.fecha_termino:
                 raise ValidationError({'fecha_termino': 'La prórroga no puede reducir la fecha de término vigente.'})
         otros = type(self).objects.filter(empresa_id=self.empresa_id, activo=True).exclude(pk=self.pk)
@@ -141,6 +165,46 @@ class Contrato(models.Model):
         from django.utils import timezone
         hoy = timezone.localdate()
         return bool(self.activo and self.fecha_inicio <= hoy <= self.fecha_termino)
+
+
+class HistorialMontoContrato(models.Model):
+    contrato = models.ForeignKey(
+        Contrato,
+        on_delete=models.CASCADE,
+        related_name="historial_montos",
+        verbose_name="Contrato",
+    )
+    monto_anterior = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        verbose_name="Monto anterior",
+    )
+    monto_nuevo = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        verbose_name="Monto nuevo",
+    )
+    motivo = models.CharField(max_length=300, blank=True, default="", verbose_name="Motivo del cambio")
+    usuario = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="cambios_monto_contrato",
+        verbose_name="Usuario",
+    )
+    creado_en = models.DateTimeField(auto_now_add=True, verbose_name="Fecha del cambio")
+
+    class Meta:
+        db_table = "contrato_historial_montos"
+        verbose_name = "Historial de monto de contrato"
+        verbose_name_plural = "Historial de montos de contratos"
+        ordering = ["-creado_en", "-id"]
+
+    def __str__(self):
+        return f"{self.contrato.codigo}: ${self.monto_anterior} → ${self.monto_nuevo}"
 
 
 class EstadoOrdenCompra(models.TextChoices):

@@ -739,21 +739,43 @@ class ReporteTicketsView(APIView):
         return paginator.get_paginated_response(serializer.data)
 
 
+LIMITE_BORRADORES = 5
+
+
+def _eliminar_borrador_con_archivos(borrador):
+    for campo in (borrador.fotos.all(), borrador.adjuntos.all()):
+        for archivo in campo:
+            archivo.archivo.delete(save=False)
+    borrador.delete()
+
+
+def _purgar_borradores_excedentes(usuario):
+    sobrantes = BorradorTicket.objects.filter(usuario=usuario).order_by('-updated_at')[LIMITE_BORRADORES:]
+    for borrador in list(sobrantes):
+        _eliminar_borrador_con_archivos(borrador)
+
+
 class BorradorListCreateView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        borradores = BorradorTicket.objects.filter(usuario=request.user).order_by('-updated_at')
+        with transaction.atomic():
+            Usuario.objects.select_for_update().get(pk=request.user.pk)
+            _purgar_borradores_excedentes(request.user)
+            borradores = list(BorradorTicket.objects.filter(usuario=request.user).order_by('-updated_at'))
         serializer = BorradorSerializer(borradores, many=True, context={'request': request})
         return Response(serializer.data)
 
     def post(self, request):
         datos = request.data.get('datos', {})
-        borrador = BorradorTicket.objects.create(
-            usuario=request.user,
-            datos=datos,
-            version=1,
-        )
+        with transaction.atomic():
+            Usuario.objects.select_for_update().get(pk=request.user.pk)
+            borrador = BorradorTicket.objects.create(
+                usuario=request.user,
+                datos=datos,
+                version=1,
+            )
+            _purgar_borradores_excedentes(request.user)
         serializer = BorradorSerializer(borrador, context={'request': request})
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 

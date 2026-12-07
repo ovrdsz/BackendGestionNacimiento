@@ -5,7 +5,7 @@ from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
 
-from configuracion.models import Area
+from configuracion.models import Area, ParametroSistema
 from usuarios.models import RolUsuario, Usuario
 
 from .models import Contrato, Empresa, Supervisor
@@ -52,6 +52,75 @@ class ContratoAPITestCase(APITestCase):
         self.assertEqual(actual.fecha_termino, hoy + timedelta(days=40))
         self.assertEqual(actual.dias_respuesta_ticket, 5)
         self.assertEqual(actual.nombre, 'Actual')
+
+    def test_actualiza_licitacion_y_monto_con_historial(self):
+        hoy = timezone.localdate()
+        contrato = Contrato.objects.create(
+            codigo='CT-MONTO', nombre='Monto', empresa=self.empresa,
+            fecha_inicio=hoy, fecha_termino=hoy + timedelta(days=20),
+        )
+        ruta = f'/api/contratos/{contrato.codigo}/'
+
+        sin_motivo = self.client.patch(
+            ruta, {'monto_actual': '1000000'}, format='json',
+        )
+        self.assertEqual(sin_motivo.status_code, 400)
+        self.assertIn('motivo_monto', sin_motivo.data)
+
+        primera = self.client.patch(ruta, {
+            'id_licitacion': 'LIC-2026-001',
+            'monto_actual': '1000000',
+            'motivo_monto': 'Reajuste IPC',
+        }, format='json')
+        self.assertEqual(primera.status_code, 200, primera.data)
+        contrato.refresh_from_db()
+        self.assertEqual(contrato.id_licitacion, 'LIC-2026-001')
+        self.assertEqual(str(contrato.monto_actual), '1000000.00')
+        historial = contrato.historial_montos.get()
+        self.assertIsNone(historial.monto_anterior)
+        self.assertEqual(str(historial.monto_nuevo), '1000000.00')
+        self.assertEqual(historial.motivo, 'Reajuste IPC')
+        self.assertEqual(historial.usuario, self.usuario)
+
+        segunda = self.client.patch(ruta, {
+            'monto_actual': '1200000',
+            'motivo_monto': 'Modificación de contrato',
+        }, format='json')
+        self.assertEqual(segunda.status_code, 200)
+        contrato.refresh_from_db()
+        self.assertEqual(contrato.historial_montos.count(), 2)
+        ultimo = contrato.historial_montos.first()
+        self.assertEqual(str(ultimo.monto_anterior), '1000000.00')
+        self.assertEqual(str(ultimo.monto_nuevo), '1200000.00')
+
+        listado = self.client.get('/api/contratos/').data
+        self.assertEqual(listado[0]['id_licitacion'], 'LIC-2026-001')
+        self.assertEqual(str(listado[0]['monto_actual']), '1200000.00')
+
+    def test_empresa_acepta_correo_de_contacto_igual_al_de_un_supervisor(self):
+        Usuario.objects.create_user(
+            email='jefe@empresa.cl', password='pass', nombre='Jefe zonal',
+            rut='22.222.222-2', rol=RolUsuario.SUPERVISOR_EMPRESA,
+        )
+        respuesta = self.client.patch(
+            f'/api/configuracion/admin/empresas/{self.empresa.rut}/',
+            {
+                'direccion_comercial': 'Av. Comercial 123',
+                'direccion_base': 'Base Nacimiento, Camino 45',
+                'contacto_administrador_nombre': 'Jefe zonal',
+                'contacto_administrador_correo': 'jefe@empresa.cl',
+                'contacto_administrador_telefono': '+56911112222',
+                'contacto_supervisor_nombre': 'Jefe zonal',
+                'contacto_supervisor_correo': 'jefe@empresa.cl',
+                'contacto_supervisor_telefono': '+56911112222',
+            },
+            format='json',
+        )
+        self.assertEqual(respuesta.status_code, 200)
+        self.empresa.refresh_from_db()
+        self.assertEqual(self.empresa.direccion_comercial, 'Av. Comercial 123')
+        self.assertEqual(self.empresa.contacto_administrador_correo, 'jefe@empresa.cl')
+        self.assertEqual(self.empresa.contacto_supervisor_correo, 'jefe@empresa.cl')
 
     def setUp(self):
         self.usuario = Usuario.objects.create_user(
@@ -132,6 +201,104 @@ class ContratoAPITestCase(APITestCase):
         contrato = Contrato.objects.get(codigo="CT-2026-002")
         self.assertEqual(contrato.empresa, self.empresa)
         self.assertEqual(contrato.dias_respuesta_ticket, 7)
+
+    def test_genera_codigo_automatico_para_contratos_nuevos(self):
+        ParametroSistema.objects.create(
+            clave='CODIGO_CONTRATO_AUTOMATICO', valor='True',
+        )
+        ParametroSistema.objects.create(
+            clave='PLANTILLA_CODIGO_CONTRATO', valor='CT-{YYYY}-{SEQ:3}',
+        )
+        hoy = timezone.localdate()
+
+        respuesta = self.client.post(
+            '/api/contratos/',
+            {
+                'nombre': 'Contrato automático',
+                'empresa_rut': self.empresa.rut,
+                'fecha_inicio': hoy.isoformat(),
+                'fecha_termino': (hoy + timedelta(days=30)).isoformat(),
+            },
+            format='json',
+        )
+
+        self.assertEqual(respuesta.status_code, status.HTTP_201_CREATED, respuesta.data)
+        self.assertEqual(respuesta.data['codigo'], f'CT-{hoy.year}-001')
+
+    def test_generacion_automatica_evita_codigos_manuales_existentes(self):
+        ParametroSistema.objects.create(
+            clave='CODIGO_CONTRATO_AUTOMATICO', valor='True',
+        )
+        hoy = timezone.localdate()
+        Contrato.objects.create(
+            codigo=f'CT-{hoy.year}-001', nombre='Anterior', empresa=self.empresa,
+            fecha_inicio=hoy - timedelta(days=60),
+            fecha_termino=hoy - timedelta(days=1),
+        )
+
+        respuesta = self.client.post(
+            '/api/contratos/',
+            {
+                'nombre': 'Contrato nuevo',
+                'empresa_rut': self.empresa.rut,
+                'fecha_inicio': hoy.isoformat(),
+                'fecha_termino': (hoy + timedelta(days=30)).isoformat(),
+            },
+            format='json',
+        )
+
+        self.assertEqual(respuesta.status_code, status.HTTP_201_CREATED, respuesta.data)
+        self.assertEqual(respuesta.data['codigo'], f'CT-{hoy.year}-002')
+
+    def test_exige_codigo_manual_si_la_generacion_esta_desactivada(self):
+        hoy = timezone.localdate()
+
+        respuesta = self.client.post(
+            '/api/contratos/',
+            {
+                'nombre': 'Sin código',
+                'empresa_rut': self.empresa.rut,
+                'fecha_inicio': hoy.isoformat(),
+                'fecha_termino': (hoy + timedelta(days=30)).isoformat(),
+            },
+            format='json',
+        )
+
+        self.assertEqual(respuesta.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('codigo', respuesta.data)
+
+    def test_configuracion_de_codigo_queda_visible_para_usuarios_municipales(self):
+        self.client.patch(
+            '/api/configuracion/',
+            {
+                'codigo_contrato_automatico': True,
+                'plantilla_codigo_contrato': 'CON-{YYYY}-{SEQ:4}',
+            },
+            format='json',
+        )
+        inspector = Usuario.objects.create_user(
+            email='inspector@test.cl', password='pass', nombre='Inspector',
+            rut='22.222.222-2', rol=RolUsuario.USUARIO_MUNICIPAL,
+        )
+        self.client.force_authenticate(user=inspector)
+
+        respuesta = self.client.get('/api/contratos/configuracion/')
+
+        self.assertEqual(respuesta.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            respuesta.data,
+            {'codigo_automatico': True, 'codigo_plantilla': 'CON-{YYYY}-{SEQ:4}'},
+        )
+
+    def test_rechaza_plantilla_sin_correlativo(self):
+        respuesta = self.client.patch(
+            '/api/configuracion/',
+            {'plantilla_codigo_contrato': 'CT-{YYYY}'},
+            format='json',
+        )
+
+        self.assertEqual(respuesta.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('plantilla_codigo_contrato', respuesta.data)
 
     def test_crear_contrato_con_equipo_automatico(self):
         area = Area.objects.create(nombre="Obras")

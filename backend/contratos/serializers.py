@@ -3,9 +3,18 @@ from copy import copy
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
 from rest_framework import serializers
+from configuracion.servicios import codigo_contrato_automatico
 from usuarios.models import Usuario
 from usuarios.rut import normalizar_rut
-from .models import Empresa, Supervisor, Contrato, OrdenCompra, EstadoOrdenCompra
+from .servicios import generar_codigo_contrato
+from .models import (
+    Empresa,
+    Supervisor,
+    Contrato,
+    HistorialMontoContrato,
+    OrdenCompra,
+    EstadoOrdenCompra,
+)
 
 
 class EmpresaSerializer(serializers.ModelSerializer):
@@ -30,6 +39,14 @@ class EmpresaSerializer(serializers.ModelSerializer):
             'nombre',
             'email_contacto',
             'telefono',
+            'direccion_comercial',
+            'direccion_base',
+            'contacto_administrador_nombre',
+            'contacto_administrador_correo',
+            'contacto_administrador_telefono',
+            'contacto_supervisor_nombre',
+            'contacto_supervisor_correo',
+            'contacto_supervisor_telefono',
             'activo',
             'created_at',
             'updated_at',
@@ -80,6 +97,17 @@ class OrdenCompraSerializer(serializers.ModelSerializer):
         return f"${obj.monto:,.0f}".replace(',', '.')
 
 
+class HistorialMontoContratoSerializer(serializers.ModelSerializer):
+    usuario = serializers.SerializerMethodField()
+
+    class Meta:
+        model = HistorialMontoContrato
+        fields = ['id', 'monto_anterior', 'monto_nuevo', 'motivo', 'usuario', 'creado_en']
+
+    def get_usuario(self, obj) -> str:
+        return obj.usuario.nombre if obj.usuario else 'Sistema'
+
+
 class ContratoListSerializer(serializers.ModelSerializer):
     activo = serializers.BooleanField(required=False, default=True)
     empresa_nombre = serializers.CharField(source='empresa.nombre', read_only=True)
@@ -98,6 +126,7 @@ class ContratoListSerializer(serializers.ModelSerializer):
         fields = [
             'id',
             'codigo',
+            'id_licitacion',
             'nombre',
             'empresa_id',
             'empresa_nombre',
@@ -105,6 +134,7 @@ class ContratoListSerializer(serializers.ModelSerializer):
             'supervisores_empresa',
             'fecha_inicio',
             'fecha_termino',
+            'monto_actual',
             'dias_respuesta_ticket',
             'activo',
             'vigente',
@@ -125,30 +155,74 @@ class ContratoListSerializer(serializers.ModelSerializer):
 
 class ContratoDetailSerializer(ContratoListSerializer):
     ordenes_compra = OrdenCompraSerializer(many=True, read_only=True)
+    historial_montos = HistorialMontoContratoSerializer(many=True, read_only=True)
+    motivo_monto = serializers.CharField(
+        write_only=True, required=False, allow_blank=True, max_length=300,
+    )
 
     class Meta(ContratoListSerializer.Meta):
-        fields = ContratoListSerializer.Meta.fields + ['ordenes_compra']
+        fields = ContratoListSerializer.Meta.fields + [
+            'ordenes_compra',
+            'historial_montos',
+            'motivo_monto',
+        ]
+        extra_kwargs = {'codigo': {'required': False, 'allow_blank': True}}
 
     def validate(self, attrs):
+        if self.instance is None:
+            if codigo_contrato_automatico():
+                attrs.pop('codigo', None)
+            elif not (attrs.get('codigo') or '').strip():
+                raise serializers.ValidationError({
+                    'codigo': 'Indica el código del contrato.'
+                })
+
         candidato = copy(self.instance) if self.instance else Contrato()
         for campo, valor in attrs.items():
-            setattr(candidato, campo, valor)
+            if campo != 'motivo_monto':
+                setattr(candidato, campo, valor)
         try:
             candidato.clean()
         except DjangoValidationError as error:
             errores = error.message_dict
             raise serializers.ValidationError(errores) from error
+
+        if self.instance and 'monto_actual' in attrs:
+            if (
+                attrs['monto_actual'] != self.instance.monto_actual
+                and not (attrs.get('motivo_monto') or '').strip()
+            ):
+                raise serializers.ValidationError({
+                    'motivo_monto': 'Indica el motivo del cambio de monto.'
+                })
         return attrs
 
     @transaction.atomic
     def create(self, validated_data):
+        validated_data.pop('motivo_monto', None)
         Empresa.objects.select_for_update().get(pk=validated_data['empresa'].pk)
         self.validate(validated_data)
+        if codigo_contrato_automatico():
+            validated_data['codigo'] = generar_codigo_contrato()
         return super().create(validated_data)
 
     @transaction.atomic
     def update(self, instance, validated_data):
+        motivo = (validated_data.get('motivo_monto', '') or '').strip()
         Empresa.objects.select_for_update().get(pk=instance.empresa_id)
         self.instance = Contrato.objects.select_for_update().get(pk=instance.pk)
         self.validate(validated_data)
-        return super().update(self.instance, validated_data)
+        validated_data.pop('motivo_monto', None)
+        monto_anterior = self.instance.monto_actual
+        contrato = super().update(self.instance, validated_data)
+        if contrato.monto_actual != monto_anterior:
+            request = self.context.get('request')
+            usuario = getattr(request, 'user', None)
+            HistorialMontoContrato.objects.create(
+                contrato=contrato,
+                monto_anterior=monto_anterior,
+                monto_nuevo=contrato.monto_actual,
+                motivo=motivo,
+                usuario=usuario if usuario and usuario.is_authenticated else None,
+            )
+        return contrato

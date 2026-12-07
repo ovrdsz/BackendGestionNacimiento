@@ -12,6 +12,8 @@ from .servicios import dias_plazo_mayor
 
 class ConfiguracionSistemaSerializer(serializers.Serializer):
     permitir_modificar_fecha = serializers.BooleanField(required=False)
+    codigo_contrato_automatico = serializers.BooleanField(required=False)
+    plantilla_codigo_contrato = serializers.CharField(max_length=50, required=False)
     dias_anticipacion_contrato = serializers.IntegerField(min_value=1, max_value=365, required=False)
     repetir_avisos_contrato = serializers.BooleanField(required=False)
     frecuencia_avisos_contrato_dias = serializers.IntegerField(min_value=1, max_value=365, required=False)
@@ -35,6 +37,15 @@ class ConfiguracionSistemaSerializer(serializers.Serializer):
                     )
                 })
         return attrs
+
+    def validate_plantilla_codigo_contrato(self, value):
+        from contratos.servicios import validar_plantilla_codigo
+
+        try:
+            validar_plantilla_codigo(value)
+        except ValueError as error:
+            raise serializers.ValidationError(str(error)) from error
+        return value
 
 
 class AreaSerializer(serializers.ModelSerializer):

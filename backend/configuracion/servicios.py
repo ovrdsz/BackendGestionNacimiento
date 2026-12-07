@@ -49,6 +49,14 @@ def puede_modificar_fecha_observacion(usuario):
     return bool(usuario and es_administrador(usuario) and modificacion_fecha_habilitada())
 
 
+def codigo_contrato_automatico():
+    return parametro_booleano('CODIGO_CONTRATO_AUTOMATICO', False)
+
+
+def plantilla_codigo_contrato():
+    return valor_parametro('PLANTILLA_CODIGO_CONTRATO') or 'CT-{YYYY}-{SEQ:3}'
+
+
 def dias_anticipacion_contrato():
     return parametro_entero('DIAS_ANTICIPACION_CONTRATO', 30)
 
