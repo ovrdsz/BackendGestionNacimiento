@@ -13,6 +13,8 @@ services:
     volumes:
       - ./backend:/app
       - media_data:/app/media
+    # Desarrollo: recarga automática. La imagen usa gunicorn para producción.
+    command: python manage.py runserver 0.0.0.0:8000
     depends_on:
       db:
         condition: service_healthy
