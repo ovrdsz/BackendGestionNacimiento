@@ -104,6 +104,9 @@ El backend y el frontend se comunican de forma nativa a través de la red Docker
 - **URL para el Frontend en Docker:** `http://muni-backend:8000`
 - **URL para el Frontend en desarrollo local (`npm run dev`):** `http://127.0.0.1:8000`
 
+El backend no requiere claves de mapas: el frontend renderiza los mapas con
+MapLibre y OpenFreeMap, y resuelve direcciones con Photon.
+
 ---
 
 ## Cuentas y Credenciales de Prueba

@@ -839,6 +839,8 @@ class PoblarDatosInicialesTestCase(TestCase):
 
             self.assertFalse(Ticket.objects.filter(codigo='FIS-ANTIGUO').exists())
             self.assertEqual(Ticket.objects.count(), 10)
+            self.assertFalse(Ticket.objects.filter(latitud__isnull=True).exists())
+            self.assertFalse(Ticket.objects.filter(longitud__isnull=True).exists())
             self.assertEqual(BorradorTicket.objects.count(), 0)
             self.assertFalse(Empresa.objects.filter(rut='11111111-1').exists())
 
