@@ -841,6 +841,42 @@ class PoblarDatosInicialesTestCase(TestCase):
             self.assertEqual(Ticket.objects.count(), 10)
             self.assertFalse(Ticket.objects.filter(latitud__isnull=True).exists())
             self.assertFalse(Ticket.objects.filter(longitud__isnull=True).exists())
+            self.assertEqual(
+                set(Ticket.objects.values_list('direccion', flat=True)),
+                {
+                    'Calle Los Copihues s/n',
+                    'Plaza Leighton, Nacimiento',
+                    'Avenida Estación 484',
+                    'Calle San Martín 480',
+                    'Sendero Parque Río Vergara',
+                    'Avenida General Prieto 880',
+                    'Calle Los Notros s/n',
+                    'Plaza Los Castaños',
+                    'Avenida Julio Hemmelmann 1115',
+                    'Pablo Neruda 1281',
+                },
+            )
+            self.assertEqual(
+                set(Empresa.objects.values_list('direccion_comercial', 'direccion_base')),
+                {
+                    (
+                        'San Martín 493, Nacimiento',
+                        'Oficina de obra, Avenida Julio Hemmelmann 816, Nacimiento',
+                    ),
+                    (
+                        'Santiago Romero 1058, Nacimiento',
+                        'Base de operaciones, Camino La Suerte 500, Nacimiento',
+                    ),
+                    (
+                        'Avenida Julio Hemmelmann 870, Nacimiento',
+                        'Planta de áridos, Ruta 156, Nacimiento',
+                    ),
+                    (
+                        'San Martín 477, Nacimiento',
+                        'Base de mantención, Pasaje Estación 46, Nacimiento',
+                    ),
+                },
+            )
             self.assertEqual(BorradorTicket.objects.count(), 0)
             self.assertFalse(Empresa.objects.filter(rut='11111111-1').exists())
 
