@@ -105,6 +105,12 @@ class Usuario(AbstractBaseUser, PermissionsMixin):
         blank=True,
         verbose_name='Última solicitud de recuperación',
     )
+    sesion_id = models.UUIDField(
+        null=True,
+        blank=True,
+        editable=False,
+        verbose_name='Identificador de la sesión activa',
+    )
     created_at = models.DateTimeField(auto_now_add=True, verbose_name='Fecha de registro')
     updated_at = models.DateTimeField(auto_now=True, verbose_name='Última actualización')
 

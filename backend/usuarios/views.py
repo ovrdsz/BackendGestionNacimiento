@@ -1,4 +1,5 @@
 from datetime import timedelta
+from uuid import uuid4
 
 from django.contrib.auth.password_validation import validate_password
 from django.contrib.auth.tokens import default_token_generator
@@ -12,10 +13,12 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.tokens import RefreshToken
+from rest_framework_simplejwt.views import TokenRefreshView
 
 from auditoria.models import AccionAuditoria
 from auditoria.servicios import registrar_actividad
 from .acceso import es_administrador
+from .autenticacion import RefrescoSesionUnicaSerializer
 from .models import RolUsuario, Usuario
 from .recuperacion import enviar_recuperacion, token_recuperacion
 from .serializers import (
@@ -118,7 +121,10 @@ class LoginView(APIView):
                 bloqueo_login_hasta=None,
             )
 
+        user.sesion_id = uuid4()
+        user.save(update_fields=['sesion_id'])
         refresh = RefreshToken.for_user(user)
+        refresh['sid'] = str(user.sesion_id)
         user_data = UsuarioSerializer(user).data
         user_data["rol"] = user_data.pop("rol_frontend", "MUNICIPAL")
 
@@ -140,6 +146,10 @@ class LoginView(APIView):
             },
             status=status.HTTP_200_OK,
         )
+
+
+class RefrescoSesionView(TokenRefreshView):
+    serializer_class = RefrescoSesionUnicaSerializer
 
 
 class MeView(APIView):

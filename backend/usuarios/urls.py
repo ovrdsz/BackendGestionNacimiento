@@ -1,5 +1,4 @@
 from django.urls import path
-from rest_framework_simplejwt.views import TokenRefreshView
 
 from contratos.views import EmpresaListCreateView, SupervisorListView
 from .views import (
@@ -8,13 +7,14 @@ from .views import (
     LoginView,
     LogoutView,
     MeView,
+    RefrescoSesionView,
     RestablecerPasswordView,
     SolicitarRecuperacionView,
 )
 
 urlpatterns = [
     path('auth/login/', LoginView.as_view(), name='auth_login'),
-    path('auth/refresh/', TokenRefreshView.as_view(), name='auth_refresh'),
+    path('auth/refresh/', RefrescoSesionView.as_view(), name='auth_refresh'),
     path('auth/me/', MeView.as_view(), name='auth_me'),
     path('auth/logout/', LogoutView.as_view(), name='auth_logout'),
     path('auth/invitacion/<str:uidb64>/<str:token>/', ActivarCuentaView.as_view(), name='auth_invitacion'),

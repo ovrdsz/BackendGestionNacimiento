@@ -42,6 +42,47 @@ class AuthTests(TestCase):
         self.assertEqual(response.data['usuario']['area_id'], self.user.area_id)
         self.assertEqual(response.data['usuario']['area']['nombre'], 'Obras Municipales')
 
+    def test_nuevo_login_invalida_sesion_anterior(self):
+        primera = self.client.post(
+            reverse('auth_login'),
+            {'correo': self.user.email, 'password': 'Password123!'},
+            content_type='application/json',
+        )
+        segunda = self.client.post(
+            reverse('auth_login'),
+            {'correo': self.user.email, 'password': 'Password123!'},
+            content_type='application/json',
+        )
+
+        viejo = self.client.get(
+            reverse('auth_me'),
+            HTTP_AUTHORIZATION=f"Bearer {primera.data['access']}",
+        )
+        self.assertEqual(viejo.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertEqual(viejo.data['detail'], 'sesion-reemplazada')
+
+        refresco_viejo = self.client.post(
+            reverse('auth_refresh'),
+            {'refresh': primera.data['refresh']},
+            content_type='application/json',
+        )
+        self.assertEqual(refresco_viejo.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertEqual(refresco_viejo.data['detail'], 'sesion-reemplazada')
+
+        vigente = self.client.get(
+            reverse('auth_me'),
+            HTTP_AUTHORIZATION=f"Bearer {segunda.data['access']}",
+        )
+        self.assertEqual(vigente.status_code, status.HTTP_200_OK)
+
+        refresco_vigente = self.client.post(
+            reverse('auth_refresh'),
+            {'refresh': segunda.data['refresh']},
+            content_type='application/json',
+        )
+        self.assertEqual(refresco_vigente.status_code, status.HTTP_200_OK)
+        self.assertIn('access', refresco_vigente.data)
+
     def test_cuenta_existente_sin_area_puede_iniciar_sesion(self):
         response = self.client.post(reverse('auth_login'), {
             'correo': self.user.email, 'password': 'Password123!',
