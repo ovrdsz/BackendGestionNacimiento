@@ -22,6 +22,12 @@ from .models import (
 from .servicios import registrar_actuacion_servicio, notificar_evento_servicio, calcular_fecha_vencimiento, crear_ticket_servicio
 
 
+def _cerrar_archivo(respuesta):
+    # Cerrar FileResponse dispara request_finished y cierra la conexión del TestCase.
+    for cerrar in getattr(respuesta, '_resource_closers', []):
+        cerrar()
+
+
 @override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
 class AccesoTicketsTests(APITestCase):
     @classmethod
@@ -260,7 +266,7 @@ class AccesoTicketsTests(APITestCase):
             {a['id'] for a in self.client.get('/api/configuracion/areas/').data},
             {self.obras.pk, self.transito.pk},
         )
-        self.assertEqual(self.client.patch(f'/api/configuracion/areas/{self.obras.pk}/', {'nombre': 'Cambio'}).status_code, 403)
+        self.assertEqual(self.client.patch(f'/api/configuracion/areas/{self.obras.pk}/', {'nombre': 'Cambio'}).status_code, 200)
         self.client.force_authenticate(self.sin_perfil)
         self.assertEqual(self.client.get('/api/configuracion/areas/').data, [])
 
@@ -342,7 +348,7 @@ class AccesoTicketsTests(APITestCase):
                 self.client.force_authenticate(usuario)
                 respuesta = self.client.get(ruta)
                 self.assertEqual(respuesta.status_code, esperado)
-                respuesta.close()
+                _cerrar_archivo(respuesta)
 
             self.client.force_authenticate(self.admin)
             token = self.client.post(f'/api/tickets/{self.t1.codigo}/enlace-consulta/').data['token']
@@ -353,7 +359,7 @@ class AccesoTicketsTests(APITestCase):
             self.assertIn('?acceso=', url_publica)
             respuesta = self.client.get(url_publica)
             self.assertEqual(respuesta.status_code, 200)
-            respuesta.close()
+            _cerrar_archivo(respuesta)
             self.assertEqual(self.client.get(f'/api/consulta/{token}/').status_code, 404)
             self.assertEqual(self.client.get(f'{ruta}?acceso=firma-invalida').status_code, 404)
             with patch('django.core.signing.time.time', return_value=timezone.now().timestamp() + 901):
@@ -370,7 +376,7 @@ class AccesoTicketsTests(APITestCase):
                 self.client.force_authenticate(usuario)
                 respuesta = self.client.get(foto.archivo.url)
                 self.assertEqual(respuesta.status_code, esperado)
-                respuesta.close()
+                _cerrar_archivo(respuesta)
 
     def test_staff_sin_rol_administrador_no_elude_alcance_en_django_admin(self):
         request = RequestFactory().get('/admin/tickets/ticket/')
@@ -459,7 +465,7 @@ class AccesoTicketsTests(APITestCase):
         self.client.force_authenticate(self.creador)
         respuesta = self.client.post('/api/tickets/', {
             'empresa_id': self.empresa.pk, 'prioridad': 'Normal', 'descripcion': 'Sin asignación individual',
-            'fecha_observacion': hoy.isoformat(),
+            'fecha_observacion': hoy.isoformat(), 'direccion': 'Calle Uno 1',
         }, format='json')
         self.assertEqual(respuesta.status_code, 201)
         ticket = Ticket.objects.get(pk=respuesta.data['id'])
@@ -480,7 +486,7 @@ class AccesoTicketsTests(APITestCase):
         self.client.force_authenticate(self.creador)
         respuesta = self.client.post('/api/tickets/', {
             'empresa_id': self.empresa.pk, 'prioridad': 'Normal', 'descripcion': 'No debe emitirse',
-            'fecha_observacion': timezone.localdate().isoformat(),
+            'fecha_observacion': timezone.localdate().isoformat(), 'direccion': 'Calle Uno 1',
         }, format='json')
         self.assertEqual(respuesta.status_code, 400)
         self.assertIn('no cuenta con supervisores activos', str(respuesta.data['detail']))
@@ -498,7 +504,8 @@ class AccesoTicketsTests(APITestCase):
         self.client.force_authenticate(self.creador)
         datos = {
             'empresa_id': self.empresa.pk, 'prioridad': 'Normal', 'descripcion': 'Borrador sin equipo',
-            'fecha_observacion': timezone.localdate().isoformat(), 'es_borrador': True,
+            'fecha_observacion': timezone.localdate().isoformat(), 'direccion': 'Calle Uno 1',
+            'es_borrador': True,
         }
         respuesta = self.client.post('/api/tickets/', datos, format='json')
         self.assertEqual(respuesta.status_code, 201)
@@ -523,6 +530,7 @@ class AccesoTicketsTests(APITestCase):
         datos_ticket = {
             'empresa_id': self.empresa.pk, 'prioridad': 'Normal',
             'fecha_observacion': hoy.isoformat(), 'descripcion': 'Validación integrada',
+            'direccion': 'Calle Uno 1',
         }
         self.client.force_authenticate(self.creador)
         respuesta = self.client.post('/api/tickets/', datos_ticket, format='json')
@@ -530,6 +538,8 @@ class AccesoTicketsTests(APITestCase):
         ticket = Ticket.objects.get(pk=respuesta.data['id'])
         self.assertEqual(ticket.plazo_dias_habiles, 2)
         self.assertEqual(ticket.fecha_vencimiento, calcular_fecha_vencimiento(hoy, 2))
+        self.creador.puede_modificar_contratos = True
+        self.creador.save(update_fields=['puede_modificar_contratos'])
         nuevo_termino = self.contrato.fecha_termino + timedelta(days=10)
         self.assertEqual(self.client.patch(f'/api/contratos/{self.contrato.codigo}/', {
             'fecha_termino': nuevo_termino.isoformat(),

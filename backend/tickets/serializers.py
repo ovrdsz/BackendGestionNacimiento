@@ -23,6 +23,32 @@ from .acceso import puede_participar, puede_editar_ticket, acciones_permitidas
 from .archivos import url_archivo_ticket
 
 
+def optimizar_listado_tickets(queryset, detalle=False):
+    supervisores = Prefetch(
+        'empresa__supervisores',
+        queryset=Supervisor.objects.filter(
+            activo=True,
+            usuario__is_active=True,
+            usuario__rol=RolUsuario.SUPERVISOR_EMPRESA,
+        ).select_related('usuario', 'empresa', 'area').order_by('usuario__nombre', 'pk'),
+        to_attr='supervisores_habilitados',
+    )
+    if detalle:
+        actuaciones = Prefetch(
+            'actuaciones',
+            queryset=TicketActuacion.objects.select_related('usuario').prefetch_related('adjuntos'),
+        )
+    else:
+        actuaciones = Prefetch(
+            'actuaciones',
+            queryset=TicketActuacion.objects.filter(
+                tipo=TipoActuacion.RESPUESTA_EMPRESA,
+            ).select_related('usuario'),
+            to_attr='respuestas_empresa',
+        )
+    return queryset.prefetch_related(supervisores, actuaciones)
+
+
 class FotoTicketSerializer(serializers.ModelSerializer):
   nombre_original = serializers.CharField(source='nombre_archivo')
   tamano = serializers.IntegerField(source='tamano_bytes', default=0)
@@ -166,7 +192,7 @@ class UsuarioResumenSerializer(serializers.Serializer):
 
 
 class TicketListSerializer(serializers.ModelSerializer):
-  supervisores_empresa = SupervisorSerializer(source='empresa.supervisores_activos', many=True, read_only=True)
+  supervisores_empresa = serializers.SerializerMethodField()
   respondido_por = serializers.SerializerMethodField()
   prioridad = serializers.SerializerMethodField()
   empresa = serializers.SerializerMethodField()
@@ -234,10 +260,35 @@ class TicketListSerializer(serializers.ModelSerializer):
         'rut': sup_user.rut if sup_user else None,
     }
 
+  @extend_schema_field(SupervisorSerializer(many=True))
+  def get_supervisores_empresa(self, obj):
+    supervisores = getattr(obj.empresa, 'supervisores_habilitados', None)
+    if supervisores is None:
+      supervisores = obj.empresa.supervisores_activos
+    return SupervisorSerializer(supervisores, many=True).data
+
   @extend_schema_field(UsuarioResumenSerializer(many=True))
   def get_respondido_por(self, obj) -> list[dict]:
-    respuestas = obj.actuaciones.filter(tipo=TipoActuacion.RESPUESTA_EMPRESA)
-    return list(Usuario.objects.filter(pk__in=respuestas.values('usuario_id')).order_by('nombre', 'pk').values('id', 'nombre', 'rut'))
+    if hasattr(obj, 'respuestas_empresa'):
+      respuestas = obj.respuestas_empresa
+    elif 'actuaciones' in getattr(obj, '_prefetched_objects_cache', {}):
+      respuestas = [
+          actuacion for actuacion in obj.actuaciones.all()
+          if actuacion.tipo == TipoActuacion.RESPUESTA_EMPRESA
+      ]
+    else:
+      respuestas = list(
+          obj.actuaciones.filter(tipo=TipoActuacion.RESPUESTA_EMPRESA).select_related('usuario')
+      )
+    usuarios = {
+        respuesta.usuario.pk: respuesta.usuario
+        for respuesta in respuestas
+        if respuesta.usuario is not None
+    }
+    return [
+        {'id': usuario.pk, 'nombre': usuario.nombre, 'rut': usuario.rut}
+        for usuario in sorted(usuarios.values(), key=lambda usuario: (usuario.nombre, usuario.pk))
+    ]
 
   def get_creador(self, obj):
     return {
@@ -318,9 +369,125 @@ class TicketDetailSerializer(TicketListSerializer):
     return AdjuntoTicketSerializer(adjuntos, many=True, context=self.context).data
 
   def get_actuaciones(self, obj):
-    actuaciones = obj.actuaciones.all().order_by('created_at')
+    actuaciones = obj.actuaciones.all()
     return ActuacionSerializer(
         actuaciones, many=True, context=self.context
+    ).data
+
+
+class ActuacionPublicaSerializer(ActuacionSerializer):
+  def get_autor(self, obj):
+    if not obj.usuario:
+      return None
+    autor = obj.usuario
+    if obj.tipo == TipoActuacion.RESPUESTA_EMPRESA:
+      return {
+          'id': autor.id,
+          'nombre': autor.nombre,
+          'rol': 'EMPRESA',
+          'cargo': '',
+          'empresa': obj.ticket.empresa.nombre,
+      }
+    if autor.rol == RolUsuario.ADMINISTRADOR:
+      cargo = 'ADMINISTRADOR'
+    elif autor.rol == RolUsuario.DIRECTOR:
+      cargo = 'DIRECTOR'
+    elif autor.rol == RolUsuario.USUARIO_MUNICIPAL:
+      cargo = 'INSPECTOR'
+    else:
+      cargo = ''
+    return {
+        'id': autor.id,
+        'nombre': autor.nombre,
+        'rol': 'EMPRESA' if autor.rol == RolUsuario.SUPERVISOR_EMPRESA else 'MUNICIPAL',
+        'cargo': cargo,
+        'empresa': None,
+    }
+
+
+class TicketPublicoSerializer(serializers.ModelSerializer):
+  prioridad = serializers.SerializerMethodField()
+  empresa = serializers.SerializerMethodField()
+  contrato = serializers.SerializerMethodField()
+  area = serializers.CharField(source='area.nombre')
+  supervisor = serializers.SerializerMethodField()
+  supervisores_empresa = serializers.SerializerMethodField()
+  respondido_por = serializers.SerializerMethodField()
+  creador = serializers.SerializerMethodField()
+  responsable = serializers.SerializerMethodField()
+  plazo_dias = serializers.IntegerField(source='plazo_dias_habiles')
+  direccion = serializers.SerializerMethodField()
+  sector = serializers.SerializerMethodField()
+  coordenadas = serializers.SerializerMethodField()
+  referencia = serializers.SerializerMethodField()
+  fotos = serializers.SerializerMethodField()
+  adjuntos = serializers.SerializerMethodField()
+  actuaciones = serializers.SerializerMethodField()
+
+  class Meta:
+    model = Ticket
+    fields = [
+        'id', 'codigo', 'numero', 'anio', 'estado', 'prioridad', 'empresa',
+        'contrato', 'area', 'supervisor', 'supervisores_empresa',
+        'respondido_por', 'fecha_observacion', 'descripcion', 'plazo_dias',
+        'fecha_vencimiento', 'fecha_vencimiento_original', 'fecha_creacion',
+        'fecha_cierre', 'direccion', 'sector', 'referencia', 'coordenadas',
+        'creador', 'responsable', 'fotos', 'adjuntos', 'actuaciones',
+    ]
+
+  def get_prioridad(self, obj) -> str:
+    return obj.prioridad.nombre.upper().replace(' ', '_')
+
+  def get_empresa(self, obj):
+    return {'rut': '', 'nombre': obj.empresa.nombre}
+
+  def get_contrato(self, obj) -> str:
+    return obj.contrato.codigo if obj.contrato else ''
+
+  def get_supervisor(self, obj):
+    return {'id': 0, 'nombre': '', 'rut': None}
+
+  def get_supervisores_empresa(self, obj):
+    return []
+
+  def get_respondido_por(self, obj):
+    return []
+
+  def get_creador(self, obj):
+    return {'id': 0, 'nombre': '', 'rut': None}
+
+  def get_responsable(self, obj):
+    return None
+
+  def get_direccion(self, obj) -> str:
+    return ''
+
+  def get_sector(self, obj) -> str:
+    return ''
+
+  def get_coordenadas(self, obj) -> str:
+    return ''
+
+  def get_referencia(self, obj) -> str:
+    return ''
+
+  def get_fotos(self, obj):
+    fotos = [
+        adjunto for adjunto in obj.adjuntos.all()
+        if adjunto.tipo == TipoAdjunto.FOTOGRAFIA
+    ]
+    return FotoTicketSerializer(fotos, many=True, context=self.context).data
+
+  def get_adjuntos(self, obj):
+    adjuntos = [
+        adjunto for adjunto in obj.adjuntos.all()
+        if adjunto.tipo == TipoAdjunto.DOCUMENTO
+    ]
+    return AdjuntoTicketSerializer(adjuntos, many=True, context=self.context).data
+
+  def get_actuaciones(self, obj):
+    return ActuacionPublicaSerializer(
+        obj.actuaciones.all(), many=True, context=self.context
     ).data
 
 

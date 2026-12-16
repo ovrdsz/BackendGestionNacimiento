@@ -31,6 +31,8 @@ from .acceso import (
 from .serializers import (
     TicketListSerializer, UsuarioResumenSerializer,
     TicketDetailSerializer,
+    TicketPublicoSerializer,
+    optimizar_listado_tickets,
     CrearTicketSerializer,
     EditarTicketSerializer,
     ActuacionSerializer,
@@ -49,6 +51,13 @@ from .servicios import (
     generar_enlace_consulta_servicio,
     hoy_en_chile,
 )
+from .archivos import (
+    MAX_ADJUNTOS,
+    MAX_FOTOS,
+    validar_archivo_adjunto,
+    validar_archivo_foto,
+)
+from .validacion import fecha_query, texto_request
 
 
 class StandardResultsPagination(PageNumberPagination):
@@ -163,11 +172,17 @@ class TicketListCreateView(APIView):
             )
 
         # Filtros de fechas (por fecha de creación, como se etiqueta en la interfaz)
-        fecha_desde = request.query_params.get('fecha_desde') or request.query_params.get('created_from')
+        fecha_desde = fecha_query(
+            request.query_params.get('fecha_desde') or request.query_params.get('created_from'),
+            'fecha_desde',
+        )
         if fecha_desde:
             queryset = queryset.filter(fecha_creacion__date__gte=fecha_desde)
 
-        fecha_hasta = request.query_params.get('fecha_hasta') or request.query_params.get('created_to')
+        fecha_hasta = fecha_query(
+            request.query_params.get('fecha_hasta') or request.query_params.get('created_to'),
+            'fecha_hasta',
+        )
         if fecha_hasta:
             queryset = queryset.filter(fecha_creacion__date__lte=fecha_hasta)
 
@@ -181,22 +196,35 @@ class TicketListCreateView(APIView):
                 .exclude(estado__in=estados_cerrados)
             )
 
-        vencimiento_desde = request.query_params.get('vencimiento_desde') or request.query_params.get('due_from')
+        vencimiento_desde = fecha_query(
+            request.query_params.get('vencimiento_desde') or request.query_params.get('due_from'),
+            'vencimiento_desde',
+        )
         if vencimiento_desde:
             queryset = queryset.filter(fecha_vencimiento__gte=vencimiento_desde)
 
-        vencimiento_hasta = request.query_params.get('vencimiento_hasta') or request.query_params.get('due_to')
+        vencimiento_hasta = fecha_query(
+            request.query_params.get('vencimiento_hasta') or request.query_params.get('due_to'),
+            'vencimiento_hasta',
+        )
         if vencimiento_hasta:
             queryset = queryset.filter(fecha_vencimiento__lte=vencimiento_hasta)
 
-        cierre_desde = request.query_params.get('cierre_desde') or request.query_params.get('closed_from')
+        cierre_desde = fecha_query(
+            request.query_params.get('cierre_desde') or request.query_params.get('closed_from'),
+            'cierre_desde',
+        )
         if cierre_desde:
             queryset = queryset.filter(fecha_cierre__date__gte=cierre_desde)
 
-        cierre_hasta = request.query_params.get('cierre_hasta') or request.query_params.get('closed_to')
+        cierre_hasta = fecha_query(
+            request.query_params.get('cierre_hasta') or request.query_params.get('closed_to'),
+            'cierre_hasta',
+        )
         if cierre_hasta:
             queryset = queryset.filter(fecha_cierre__date__lte=cierre_hasta)
 
+        queryset = optimizar_listado_tickets(queryset)
         paginator = self.pagination_class()
         page = paginator.paginate_queryset(queryset, request)
         serializer = TicketListSerializer(page, many=True, context={'request': request})
@@ -417,10 +445,23 @@ class TicketActuacionesView(APIView):
         user = request.user
 
         tipo = request.data.get('tipo')
+        if tipo is not None and not isinstance(tipo, str):
+            return Response(
+                {"tipo": "El tipo debe ser una cadena."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         if not tipo:
             tipo = 'RESPUESTA' if user.rol == RolUsuario.SUPERVISOR_EMPRESA else 'COMENTARIO'
 
-        texto = request.data.get('texto', '').strip()
+        texto = request.data.get('texto', '')
+        if texto is None:
+            texto = ''
+        if not isinstance(texto, str):
+            return Response(
+                {"texto": "El texto debe ser una cadena."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        texto = texto.strip()
         fotos_list = request.FILES.getlist('fotos')
         adjuntos_list = request.FILES.getlist('adjuntos')
         archivos = (fotos_list + adjuntos_list) if (fotos_list or adjuntos_list) else request.FILES.getlist('archivos')
@@ -454,7 +495,7 @@ class ConformidadTicketView(APIView):
     )
     def post(self, request, codigo):
         ticket = obtener_ticket_visible(request.user, codigo)
-        texto = request.data.get('texto') or request.data.get('comment') or "Conformidad técnica otorgada."
+        texto = texto_request(request, 'texto', 'comment', default="Conformidad técnica otorgada.")
         archivos = request.FILES.getlist('fotos')
 
         actuacion = registrar_actuacion_servicio(
@@ -479,7 +520,7 @@ class CerrarTicketView(APIView):
     )
     def post(self, request, codigo):
         ticket = obtener_ticket_visible(request.user, codigo)
-        texto = request.data.get('texto') or request.data.get('comment') or "Ticket cerrado formalmente."
+        texto = texto_request(request, 'texto', 'comment', default="Ticket cerrado formalmente.")
         archivos = request.FILES.getlist('fotos')
 
         actuacion = registrar_actuacion_servicio(
@@ -504,7 +545,7 @@ class ReabrirTicketView(APIView):
     )
     def post(self, request, codigo):
         ticket = obtener_ticket_visible(request.user, codigo)
-        texto = request.data.get('texto') or request.data.get('reason') or "Reapertura de ticket solicitada."
+        texto = texto_request(request, 'texto', 'reason', default="Reapertura de ticket solicitada.")
 
         actuacion = registrar_actuacion_servicio(
             ticket=ticket,
@@ -568,12 +609,14 @@ class ConsultaPublicaTicketView(APIView):
     @extend_schema(
         summary="Consultar ticket mediante token público",
         description="Permite el acceso anónimo y seguro a la ficha pública de un ticket fiscalizado.",
-        responses={200: TicketDetailSerializer},
+        responses={200: TicketPublicoSerializer},
     )
     def get(self, request, token):
         with transaction.atomic():
             enlace = get_object_or_404(
-                TicketEnlaceConsulta.objects.select_for_update(),
+                TicketEnlaceConsulta.objects.select_for_update().select_related(
+                    'ticket__empresa', 'ticket__area', 'ticket__prioridad',
+                ),
                 token=token,
                 activo=True,
             )
@@ -590,7 +633,7 @@ class ConsultaPublicaTicketView(APIView):
             if ticket.es_borrador:
                 return Response({"detail": "Ticket no disponible para consulta pública."}, status=status.HTTP_404_NOT_FOUND)
 
-            serializer = TicketDetailSerializer(ticket, context={'request': request, 'consulta_publica': True})
+            serializer = TicketPublicoSerializer(ticket, context={'request': request, 'consulta_publica': True})
             datos = serializer.data
             enlace.activo = False
             enlace.save(update_fields=['activo'])
@@ -631,10 +674,14 @@ class NotificacionesListView(APIView):
         no_leidas = qs.filter(leida=False).count()
         try:
             page_size = int(request.query_params.get('page_size', 8))
-            page = max(1, int(request.query_params.get('page', 1)))
         except (ValueError, TypeError):
             page_size = 8
+        try:
+            page = int(request.query_params.get('page', 1))
+        except (ValueError, TypeError):
             page = 1
+        page_size = max(1, min(page_size, 200))
+        page = max(1, page)
 
         total = qs.count()
         inicio = (page - 1) * page_size
@@ -685,9 +732,9 @@ class ReporteTicketsView(APIView):
         user = request.user
         queryset = (
             Ticket.objects.select_related(
-                'empresa', 'area', 'supervisor', 'contrato', 'prioridad', 'creado_por', 'responsable'
+                'empresa', 'area', 'supervisor', 'supervisor__usuario',
+                'contrato', 'prioridad', 'creado_por', 'responsable',
             )
-            .prefetch_related('adjuntos', 'actuaciones')
             .filter(es_borrador=False)
             .order_by('-fecha_creacion')
         )
@@ -722,16 +769,20 @@ class ReporteTicketsView(APIView):
                 | Q(contrato_id=int(contrato) if contrato.isdigit() else -1)
             )
 
-        fecha_desde = request.query_params.get('fecha_desde')
+        fecha_desde = fecha_query(request.query_params.get('fecha_desde'), 'fecha_desde')
         if fecha_desde:
             queryset = queryset.filter(fecha_creacion__date__gte=fecha_desde)
 
-        fecha_hasta = request.query_params.get('fecha_hasta')
+        fecha_hasta = fecha_query(request.query_params.get('fecha_hasta'), 'fecha_hasta')
         if fecha_hasta:
             queryset = queryset.filter(fecha_creacion__date__lte=fecha_hasta)
 
         alcance = request.query_params.get('alcance', 'resumen')
-        serializer_class = TicketDetailSerializer if alcance == 'detalle' else TicketListSerializer
+        detalle = alcance == 'detalle'
+        queryset = optimizar_listado_tickets(queryset, detalle=detalle)
+        if detalle:
+            queryset = queryset.prefetch_related('adjuntos')
+        serializer_class = TicketDetailSerializer if detalle else TicketListSerializer
 
         paginator = StandardResultsPagination()
         paginated_qs = paginator.paginate_queryset(queryset, request)
@@ -792,30 +843,35 @@ class BorradorDetailView(APIView):
         return Response(serializer.data)
 
     def patch(self, request, pk):
-        borrador = self.get_object(pk, request.user)
-        version_cliente = request.data.get('version', borrador.version)
-        forzar = request.data.get('forzar', False)
-
-        if not forzar and version_cliente != borrador.version:
-            serializer = BorradorSerializer(borrador, context={'request': request})
-            return Response(
-                {
-                    "detail": "Conflicto de concurrencia al actualizar el borrador.",
-                    "borrador": serializer.data,
-                },
-                status=status.HTTP_409_CONFLICT,
+        forzar = bool(request.data.get('forzar', False))
+        with transaction.atomic():
+            borrador = get_object_or_404(
+                BorradorTicket.objects.select_for_update(),
+                pk=pk,
+                usuario=request.user,
             )
+            version_cliente = request.data.get('version', borrador.version)
 
-        if 'datos' in request.data:
-            borrador.datos = request.data['datos']
-        borrador.version += 1
-        borrador.save()
-        serializer = BorradorSerializer(borrador, context={'request': request})
-        return Response(serializer.data)
+            if not forzar and version_cliente != borrador.version:
+                serializer = BorradorSerializer(borrador, context={'request': request})
+                return Response(
+                    {
+                        "detail": "Conflicto de concurrencia al actualizar el borrador.",
+                        "borrador": serializer.data,
+                    },
+                    status=status.HTTP_409_CONFLICT,
+                )
+
+            if 'datos' in request.data:
+                borrador.datos = request.data['datos']
+            borrador.version += 1
+            borrador.save()
+            serializer = BorradorSerializer(borrador, context={'request': request})
+            return Response(serializer.data)
 
     def delete(self, request, pk):
         borrador = self.get_object(pk, request.user)
-        borrador.delete()
+        _eliminar_borrador_con_archivos(borrador)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
@@ -827,6 +883,12 @@ class BorradorFotoView(APIView):
         archivo = request.FILES.get('archivo')
         if not archivo:
             return Response({"detail": "Archivo requerido"}, status=status.HTTP_400_BAD_REQUEST)
+        if borrador.fotos.count() >= MAX_FOTOS:
+            return Response(
+                {"detail": f"Puedes adjuntar hasta {MAX_FOTOS} fotografías por borrador."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        validar_archivo_foto(archivo)
 
         orden = borrador.fotos.count() + 1
         foto = FotoBorrador.objects.create(
@@ -842,6 +904,8 @@ class BorradorFotoView(APIView):
     def delete(self, request, pk, archivo_id):
         borrador = get_object_or_404(BorradorTicket, pk=pk, usuario=request.user)
         foto = get_object_or_404(FotoBorrador, pk=archivo_id, borrador=borrador)
+        if foto.archivo:
+            foto.archivo.delete(save=False)
         foto.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
 
@@ -854,6 +918,12 @@ class BorradorAdjuntoView(APIView):
         archivo = request.FILES.get('archivo')
         if not archivo:
             return Response({"detail": "Archivo requerido"}, status=status.HTTP_400_BAD_REQUEST)
+        if borrador.adjuntos.count() >= MAX_ADJUNTOS:
+            return Response(
+                {"detail": f"Puedes adjuntar hasta {MAX_ADJUNTOS} antecedentes por borrador."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        validar_archivo_adjunto(archivo)
 
         orden = borrador.adjuntos.count() + 1
         adjunto = AdjuntoBorrador.objects.create(
@@ -870,6 +940,8 @@ class BorradorAdjuntoView(APIView):
     def delete(self, request, pk, archivo_id):
         borrador = get_object_or_404(BorradorTicket, pk=pk, usuario=request.user)
         adjunto = get_object_or_404(AdjuntoBorrador, pk=archivo_id, borrador=borrador)
+        if adjunto.archivo:
+            adjunto.archivo.delete(save=False)
         adjunto.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
 

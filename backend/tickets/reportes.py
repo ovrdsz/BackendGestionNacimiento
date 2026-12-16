@@ -76,9 +76,12 @@ def generar_pdf_listado_tickets(tickets_qs, usuario_solicitante, filtros_texto: 
     elementos.append(Spacer(1, 4))
 
     fecha_hora = timezone.localtime().strftime("%d-%m-%Y %H:%M")
-    solicitante_info = f"Emitido el: {fecha_hora} | Solicitado por: {usuario_solicitante.nombre} ({usuario_solicitante.email})"
+    solicitante_info = (
+        f"Emitido el: {fecha_hora} | Solicitado por: "
+        f"{escape(str(usuario_solicitante.nombre))} ({escape(str(usuario_solicitante.email))})"
+    )
     if filtros_texto:
-        solicitante_info += f" | Filtros: {filtros_texto}"
+        solicitante_info += f" | Filtros: {escape(str(filtros_texto))}"
     elementos.append(Paragraph(solicitante_info, subtitle_style))
     elementos.append(Spacer(1, 10))
 
@@ -127,14 +130,14 @@ def generar_pdf_listado_tickets(tickets_qs, usuario_solicitante, filtros_texto: 
     for t in tickets_qs[:150]:
         desc_corta = (t.descripcion[:65] + '...') if len(t.descripcion) > 65 else t.descripcion
         table_data.append([
-            Paragraph(t.codigo, cell_bold_style),
+            Paragraph(escape(t.codigo), cell_bold_style),
             Paragraph(t.fecha_observacion.strftime('%d-%m-%Y'), cell_style),
-            Paragraph(t.empresa.nombre, cell_style),
-            Paragraph(t.area.nombre, cell_style),
-            Paragraph(t.prioridad.nombre, cell_style),
-            Paragraph(t.get_estado_display(), cell_style),
+            Paragraph(escape(t.empresa.nombre), cell_style),
+            Paragraph(escape(t.area.nombre), cell_style),
+            Paragraph(escape(t.prioridad.nombre), cell_style),
+            Paragraph(escape(t.get_estado_display()), cell_style),
             Paragraph(t.fecha_vencimiento.strftime('%d-%m-%Y'), cell_style),
-            Paragraph(desc_corta, cell_style),
+            Paragraph(escape(desc_corta), cell_style),
         ])
 
     col_widths = [80, 65, 140, 95, 65, 90, 70, 135]
@@ -221,21 +224,21 @@ def generar_pdf_timeline_ticket(ticket: Ticket, usuario_solicitante) -> bytes:
     elementos.append(Paragraph("ILUSTRE MUNICIPALIDAD DE NACIMIENTO", meta_style))
     elementos.append(Paragraph("EXPEDIENTE DE FISCALIZACIÓN TÉCNICA", meta_style))
     elementos.append(Spacer(1, 4))
-    elementos.append(Paragraph(f"TICKET N° {ticket.codigo}", title_style))
+    elementos.append(Paragraph(f"TICKET N° {escape(ticket.codigo)}", title_style))
     elementos.append(HRFlowable(width="100%", thickness=1.5, color=colors.HexColor('#1E3A8A'), spaceAfter=12))
 
     # Ficha de antecedentes del ticket
     ficha_data = [
-        [Paragraph("<b>Empresa Fiscalizada:</b>", body_style), Paragraph(ticket.empresa.nombre, body_style),
-         Paragraph("<b>RUT:</b>", body_style), Paragraph(ticket.empresa.rut, body_style)],
-        [Paragraph("<b>Área Responsable:</b>", body_style), Paragraph(ticket.area.nombre, body_style),
-         Paragraph("<b>Prioridad:</b>", body_style), Paragraph(f"{ticket.prioridad.nombre} ({ticket.plazo_dias_habiles} días)", body_style)],
+        [Paragraph("<b>Empresa Fiscalizada:</b>", body_style), Paragraph(escape(ticket.empresa.nombre), body_style),
+         Paragraph("<b>RUT:</b>", body_style), Paragraph(escape(ticket.empresa.rut), body_style)],
+        [Paragraph("<b>Área Responsable:</b>", body_style), Paragraph(escape(ticket.area.nombre), body_style),
+         Paragraph("<b>Prioridad:</b>", body_style), Paragraph(escape(f"{ticket.prioridad.nombre} ({ticket.plazo_dias_habiles} días)"), body_style)],
         [Paragraph("<b>Supervisores actuales de la empresa:</b>", body_style), Paragraph(', '.join(escape(s.usuario.nombre) for s in ticket.empresa.supervisores_activos) or 'Sin supervisores activos', body_style),
-         Paragraph("<b>Estado Actual:</b>", body_style), Paragraph(f"<b>{ticket.get_estado_display()}</b>", body_style)],
+         Paragraph("<b>Estado Actual:</b>", body_style), Paragraph(f"<b>{escape(ticket.get_estado_display())}</b>", body_style)],
         [Paragraph("<b>Fecha Observación:</b>", body_style), Paragraph(ticket.fecha_observacion.strftime('%d-%m-%Y'), body_style),
          Paragraph("<b>Fecha Vencimiento:</b>", body_style), Paragraph(ticket.fecha_vencimiento.strftime('%d-%m-%Y'), body_style)],
-        [Paragraph("<b>Ubicación / Sector:</b>", body_style), Paragraph(f"{ticket.sector or ''} {ticket.direccion or ''}".strip() or "—", body_style),
-         Paragraph("<b>Contrato:</b>", body_style), Paragraph(ticket.contrato.codigo if ticket.contrato else "Sin contrato asociado", body_style)],
+        [Paragraph("<b>Ubicación / Sector:</b>", body_style), Paragraph(escape(f"{ticket.sector or ''} {ticket.direccion or ''}".strip() or "—"), body_style),
+         Paragraph("<b>Contrato:</b>", body_style), Paragraph(escape(ticket.contrato.codigo if ticket.contrato else "Sin contrato asociado"), body_style)],
     ]
     t_ficha = Table(ficha_data, colWidths=[120, 160, 110, 140])
     t_ficha.setStyle(TableStyle([
@@ -248,7 +251,7 @@ def generar_pdf_timeline_ticket(ticket: Ticket, usuario_solicitante) -> bytes:
 
     # Descripción de la observación
     elementos.append(Paragraph("<b>Descripción de la Observación:</b>", body_bold))
-    elementos.append(Paragraph(ticket.descripcion, body_style))
+    elementos.append(Paragraph(escape(ticket.descripcion or ''), body_style))
     elementos.append(Spacer(1, 14))
 
     # Bitácora cronológica inmutable
@@ -264,20 +267,26 @@ def generar_pdf_timeline_ticket(ticket: Ticket, usuario_solicitante) -> bytes:
             autor_nombre = act.usuario.nombre if act.usuario else "Sistema Automático"
             rol_desc = "Empresa" if act.usuario and act.usuario.rol == 'supervisor_empresa' else "Municipal"
 
-            act_header = f"<b>[{act.get_tipo_display().upper()}]</b> · {fecha_act} — Autor: {autor_nombre} ({rol_desc}) · Ciclo: {act.ciclo}"
+            act_header = (
+                f"<b>[{escape(act.get_tipo_display().upper())}]</b> · {fecha_act} — "
+                f"Autor: {escape(autor_nombre)} ({rol_desc}) · Ciclo: {act.ciclo}"
+            )
             elementos.append(Paragraph(act_header, body_bold))
 
             if act.estado_anterior or act.estado_nuevo:
-                transicion = f"Cambio de estado: {act.estado_anterior or '—'} ➔ {act.estado_nuevo or '—'}"
+                transicion = (
+                    f"Cambio de estado: {escape(act.estado_anterior or '—')} ➔ "
+                    f"{escape(act.estado_nuevo or '—')}"
+                )
                 elementos.append(Paragraph(f"<i>{transicion}</i>", meta_style))
 
             if act.contenido:
-                elementos.append(Paragraph(act.contenido, body_style))
+                elementos.append(Paragraph(escape(act.contenido), body_style))
 
             # Adjuntos vinculados a esta actuación
             adjuntos_act = act.adjuntos.all()
             if adjuntos_act.exists():
-                adj_nombres = ", ".join([adj.nombre_archivo for adj in adjuntos_act])
+                adj_nombres = ", ".join(escape(adj.nombre_archivo) for adj in adjuntos_act)
                 elementos.append(Paragraph(f"<b>Evidencias adjuntas:</b> {adj_nombres}", meta_style))
 
             elementos.append(Spacer(1, 8))
@@ -292,19 +301,23 @@ def generar_pdf_timeline_ticket(ticket: Ticket, usuario_solicitante) -> bytes:
         if ticket.fecha_subsanado:
             f_sub = timezone.localtime(ticket.fecha_subsanado).strftime("%d-%m-%Y %H:%M")
             u_sub = ticket.subsanado_por.nombre if ticket.subsanado_por else "Funcionario Municipal"
-            cierre_info.append(f"<b>Conformidad Técnica Otorgada:</b> {f_sub} por {u_sub}")
+            cierre_info.append(f"<b>Conformidad Técnica Otorgada:</b> {f_sub} por {escape(u_sub)}")
         if ticket.fecha_cierre:
             f_cie = timezone.localtime(ticket.fecha_cierre).strftime("%d-%m-%Y %H:%M")
             u_cie = ticket.cerrado_por.nombre if ticket.cerrado_por else "Funcionario Municipal"
-            cierre_info.append(f"<b>Cierre Formal:</b> {f_cie} por {u_cie}")
+            cierre_info.append(f"<b>Cierre Formal:</b> {f_cie} por {escape(u_cie)}")
             if ticket.comentario_cierre:
-                cierre_info.append(f"<b>Comentario final:</b> {ticket.comentario_cierre}")
+                cierre_info.append(f"<b>Comentario final:</b> {escape(ticket.comentario_cierre)}")
 
         for c_line in cierre_info:
             elementos.append(Paragraph(c_line, body_style))
 
     elementos.append(Spacer(1, 20))
-    elementos.append(Paragraph(f"Expediente emitido el {timezone.localtime().strftime('%d-%m-%Y %H:%M')} por {usuario_solicitante.nombre}.", meta_style))
+    elementos.append(Paragraph(
+        f"Expediente emitido el {timezone.localtime().strftime('%d-%m-%Y %H:%M')} por "
+        f"{escape(str(usuario_solicitante.nombre))}.",
+        meta_style,
+    ))
 
     doc.build(elementos)
     pdf = buffer.getvalue()

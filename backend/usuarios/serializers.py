@@ -36,6 +36,7 @@ class UsuarioSerializer(serializers.ModelSerializer):
             'cargo',
             'puede_dar_conformidad',
             'puede_reabrir',
+            'puede_modificar_contratos',
             'empresa',
             'area_id',
             'area',

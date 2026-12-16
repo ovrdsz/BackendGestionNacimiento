@@ -230,7 +230,8 @@ class ActivarCuentaView(APIView):
             return error_password
 
         usuario.set_password(serializer.validated_data["password"])
-        usuario.save(update_fields=["password"])
+        usuario.sesion_id = uuid4()
+        usuario.save(update_fields=["password", "sesion_id"])
         return Response({"detail": "Contraseña creada correctamente."})
 
 
@@ -334,7 +335,8 @@ class RestablecerPasswordView(APIView):
             return error_password
 
         usuario.set_password(serializer.validated_data["password"])
-        usuario.save(update_fields=["password"])
+        usuario.sesion_id = uuid4()
+        usuario.save(update_fields=["password", "sesion_id"])
         registrar_actividad(
             usuario,
             AccionAuditoria.MODIFICAR,
@@ -383,6 +385,8 @@ class LogoutView(APIView):
         responses={200: OpenApiResponse(description="Sesión cerrada correctamente.")},
     )
     def post(self, request):
+        request.user.sesion_id = uuid4()
+        request.user.save(update_fields=["sesion_id"])
         registrar_actividad(
             request.user,
             AccionAuditoria.CIERRE_SESION,

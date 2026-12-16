@@ -32,6 +32,7 @@ from .acceso import (
     validar_responsable_ticket, puede_editar_ticket, puede_recibir_notificacion,
     puede_gestionar_ticket, puede_reabrir_ticket,
 )
+from .archivos import clasificar_archivo, validar_archivos_adjuntos
 
 MAX_TEXTO_LARGO = 2000
 
@@ -58,9 +59,20 @@ def hoy_en_chile() -> date:
 
 
 def tipo_adjunto_por_archivo(archivo) -> str:
-    """Distingue fotografías de antecedentes según el tipo MIME recibido."""
-    mime = getattr(archivo, 'content_type', '') or ''
-    return TipoAdjunto.FOTOGRAFIA if mime.startswith('image/') else TipoAdjunto.DOCUMENTO
+    """Distingue fotografías de antecedentes validando extensión y firma."""
+    return clasificar_archivo(archivo)
+
+
+def _dias_habiles_entre(inicio: date, fin: date) -> int:
+    if not inicio or not fin or fin <= inicio:
+        return 0
+    total = 0
+    cursor = inicio
+    while cursor < fin:
+        cursor += timedelta(days=1)
+        if cursor.weekday() < 5:
+            total += 1
+    return total
 
 
 def calcular_fecha_vencimiento(fecha_inicio: date, dias_habiles: int) -> date:
@@ -246,6 +258,7 @@ def crear_ticket_servicio(
         raise ValidationError({
             'descripcion': f'La descripción no puede superar los {MAX_TEXTO_LARGO} caracteres.'
         })
+    validar_archivos_adjuntos(archivos_adjuntos)
     validar_area_creacion(creador, area)
     if creador.rol == RolUsuario.USUARIO_MUNICIPAL:
         responsable = creador
@@ -529,7 +542,23 @@ def editar_ticket_servicio(
     if not descripcion:
         raise ValidationError({'descripcion': 'Describe la observación detectada.'})
     plazo = prioridad.dias_habiles
-    vencimiento = calcular_fecha_vencimiento(fecha, plazo)
+    cambio_plazo = (
+        fecha != ticket.fecha_observacion
+        or prioridad.pk != ticket.prioridad_id
+    )
+    if cambio_plazo:
+        vencimiento = calcular_fecha_vencimiento(fecha, plazo)
+        if (
+            ticket.fecha_vencimiento_original
+            and ticket.fecha_vencimiento > ticket.fecha_vencimiento_original
+        ):
+            extension = _dias_habiles_entre(
+                ticket.fecha_vencimiento_original,
+                ticket.fecha_vencimiento,
+            )
+            vencimiento = calcular_fecha_vencimiento(vencimiento, extension)
+    else:
+        vencimiento = ticket.fecha_vencimiento
     direccion = str(direccion or '').strip()
     sector = str(sector or '').strip()
     referencia_ubicacion = str(referencia_ubicacion or '').strip()
@@ -667,6 +696,7 @@ def registrar_actuacion_servicio(
         raise ValidationError({
             'detail': f'El texto no puede superar los {MAX_TEXTO_LARGO} caracteres.'
         })
+    validar_archivos_adjuntos(archivos)
     # La validación y la escritura usan el estado vigente bajo el mismo bloqueo.
     ticket = Ticket.objects.select_for_update().get(pk=ticket.pk)
     validar_participacion(usuario, ticket)

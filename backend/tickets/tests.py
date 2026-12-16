@@ -110,7 +110,7 @@ class ServiciosTicketsTestCase(ArchivosTemporalesMixin, TestCase):
         self.assertEqual(num1, 1)
 
     def test_creacion_ticket_servicio(self):
-        foto_mock = SimpleUploadedFile("foto.jpg", b"contenido_bytes", content_type="image/jpeg")
+        foto_mock = SimpleUploadedFile("foto.jpg", b"\xff\xd8\xff\xe0contenido", content_type="image/jpeg")
         ticket = crear_ticket_servicio(
             creador=self.inspector,
             empresa=self.empresa,
@@ -724,9 +724,9 @@ class APITicketsTestCase(ArchivosTemporalesMixin, TestCase):
 
     def test_crear_ticket_clasifica_fotos_y_antecedentes(self):
         self.client.force_authenticate(user=self.admin)
-        foto = SimpleUploadedFile("foto.jpg", b"contenido", content_type="image/jpeg")
+        foto = SimpleUploadedFile("foto.jpg", b"\xff\xd8\xff\xe0contenido", content_type="image/jpeg")
         documento = SimpleUploadedFile(
-            "informe.pdf", b"%PDF-1.4", content_type="application/pdf"
+            "informe.pdf", b"%PDF-1.4\ncontenido", content_type="application/pdf"
         )
         payload = {
             "empresa_rut": "76.123.456-7",
@@ -1227,6 +1227,250 @@ class APITicketsTestCase(ArchivosTemporalesMixin, TestCase):
             [self.ticket.codigo],
         )
 
+    def test_parametros_invalidos_devuelven_400(self):
+        self.client.force_authenticate(user=self.admin)
+        for ruta, parametros in (
+            ('/api/tickets/', {'fecha_desde': 'abc'}),
+            ('/api/tickets/', {'fecha_hasta': '2026-99-99'}),
+            ('/api/tickets/', {'vencimiento_desde': 'x'}),
+            ('/api/tickets/', {'cierre_hasta': 'x'}),
+            ('/api/dashboard/', {'fecha_desde': 'abc'}),
+            ('/api/tickets/resumen/', {'fecha_hasta': 'abc'}),
+            ('/api/tickets/reporte/', {'fecha_desde': 'abc'}),
+            ('/api/reportes/tickets.pdf', {'fecha_hasta': 'abc'}),
+        ):
+            with self.subTest(ruta=ruta, parametros=parametros):
+                respuesta = self.client.get(ruta, parametros)
+                self.assertEqual(respuesta.status_code, 400)
+
+        texto_invalido = self.client.post(
+            f'/api/tickets/{self.ticket.codigo}/actuaciones/',
+            {'tipo': 'COMENTARIO', 'texto': ['x']},
+            format='json',
+        )
+        self.assertEqual(texto_invalido.status_code, 400)
+        tipo_invalido = self.client.post(
+            f'/api/tickets/{self.ticket.codigo}/actuaciones/',
+            {'tipo': ['COMENTARIO'], 'texto': 'x'},
+            format='json',
+        )
+        self.assertEqual(tipo_invalido.status_code, 400)
+        conformidad_invalida = self.client.post(
+            f'/api/tickets/{self.ticket.codigo}/conformidad/',
+            {'texto': ['x']},
+            format='json',
+        )
+        self.assertEqual(conformidad_invalida.status_code, 400)
+
+        Notificacion.objects.bulk_create([
+            Notificacion(
+                usuario=self.admin, ticket=self.ticket,
+                tipo=TipoActuacion.COMENTARIO, texto=f'Aviso {indice}',
+            )
+            for indice in range(205)
+        ])
+        notificaciones = self.client.get('/api/notificaciones/?page_size=100000')
+        self.assertEqual(notificaciones.status_code, 200)
+        self.assertEqual(len(notificaciones.data['results']), 200)
+
+    def test_subidas_rechazan_tamano_cantidad_y_firma(self):
+        self.client.force_authenticate(user=self.admin)
+        ruta = f'/api/tickets/{self.ticket.codigo}/actuaciones/'
+        foto = b'\xff\xd8\xff\xe0imagen'
+
+        demasiadas = self.client.post(
+            ruta,
+            {
+                'tipo': 'COMENTARIO', 'texto': 'fotos',
+                'fotos': [
+                    SimpleUploadedFile(f'foto{indice}.jpg', foto, content_type='image/jpeg')
+                    for indice in range(6)
+                ],
+            },
+            format='multipart',
+        )
+        self.assertEqual(demasiadas.status_code, 400)
+
+        gigante = self.client.post(
+            ruta,
+            {
+                'tipo': 'COMENTARIO', 'texto': 'grande',
+                'fotos': [SimpleUploadedFile(
+                    'grande.jpg', foto + b'\x00' * (10 * 1024 * 1024),
+                    content_type='image/jpeg',
+                )],
+            },
+            format='multipart',
+        )
+        self.assertEqual(gigante.status_code, 400)
+
+        firma_falsa = self.client.post(
+            ruta,
+            {
+                'tipo': 'COMENTARIO', 'texto': 'falsa',
+                'fotos': [SimpleUploadedFile('falsa.jpg', b'no imagen', content_type='image/jpeg')],
+            },
+            format='multipart',
+        )
+        self.assertEqual(firma_falsa.status_code, 400)
+
+        extension_invalida = self.client.post(
+            ruta,
+            {
+                'tipo': 'COMENTARIO', 'texto': 'exe',
+                'adjuntos': [SimpleUploadedFile('script.exe', b'MZ', content_type='application/octet-stream')],
+            },
+            format='multipart',
+        )
+        self.assertEqual(extension_invalida.status_code, 400)
+
+        pdf_falso = self.client.post(
+            ruta,
+            {
+                'tipo': 'COMENTARIO', 'texto': 'pdf',
+                'adjuntos': [SimpleUploadedFile('falso.pdf', b'no pdf', content_type='application/pdf')],
+            },
+            format='multipart',
+        )
+        self.assertEqual(pdf_falso.status_code, 400)
+
+        valida = self.client.post(
+            ruta,
+            {
+                'tipo': 'COMENTARIO', 'texto': 'adjunto',
+                'adjuntos': [SimpleUploadedFile('real.pdf', b'%PDF-1.4\ncontenido', content_type='application/pdf')],
+            },
+            format='multipart',
+        )
+        self.assertEqual(valida.status_code, 201)
+
+    def test_dashboard_filtros_aplican_a_proximos_y_actividad(self):
+        antiguo = crear_ticket_servicio(
+            creador=self.admin,
+            empresa=self.empresa,
+            area=self.area,
+            supervisor=self.supervisor,
+            prioridad=self.prioridad,
+            descripcion="Ticket antiguo fuera del filtro",
+            fecha_observacion=date(2025, 1, 2),
+        )
+        for ticket, creado in (
+            (self.ticket, datetime(2026, 10, 5)),
+            (antiguo, datetime(2025, 1, 2)),
+        ):
+            Ticket.objects.filter(pk=ticket.pk).update(
+                fecha_creacion=timezone.make_aware(creado),
+            )
+        self.client.force_authenticate(user=self.admin)
+        respuesta = self.client.get('/api/dashboard/', {
+            'fecha_desde': '2026-10-01',
+            'fecha_hasta': '2026-10-31',
+        })
+        self.assertEqual(respuesta.status_code, 200)
+        self.assertEqual({t['codigo'] for t in respuesta.data['proximos_vencer']}, {self.ticket.codigo})
+        self.assertEqual(
+            {a['ticket']['codigo'] for a in respuesta.data['actividad_reciente']},
+            {self.ticket.codigo},
+        )
+
+    def test_reporte_pdf_respeta_fecha_hasta(self):
+        from unittest.mock import patch
+
+        antiguo = crear_ticket_servicio(
+            creador=self.admin,
+            empresa=self.empresa,
+            area=self.area,
+            supervisor=self.supervisor,
+            prioridad=self.prioridad,
+            descripcion="Ticket de octubre",
+            fecha_observacion=date(2026, 10, 5),
+        )
+        futuro = crear_ticket_servicio(
+            creador=self.admin,
+            empresa=self.empresa,
+            area=self.area,
+            supervisor=self.supervisor,
+            prioridad=self.prioridad,
+            descripcion="Ticket de noviembre",
+            fecha_observacion=date(2026, 11, 5),
+        )
+        Ticket.objects.filter(pk=antiguo.pk).update(
+            fecha_creacion=timezone.make_aware(datetime(2026, 10, 5)),
+        )
+        Ticket.objects.filter(pk=futuro.pk).update(
+            fecha_creacion=timezone.make_aware(datetime(2026, 11, 5)),
+        )
+        self.client.force_authenticate(user=self.admin)
+        with patch('tickets.dashboard_views.generar_pdf_listado_tickets', return_value=b'%PDF') as pdf:
+            respuesta = self.client.get('/api/reportes/tickets.pdf', {'fecha_hasta': '2026-10-31'})
+        self.assertEqual(respuesta.status_code, 200)
+        codigos = set(pdf.call_args.kwargs['tickets_qs'].values_list('codigo', flat=True))
+        self.assertIn(antiguo.codigo, codigos)
+        self.assertNotIn(futuro.codigo, codigos)
+        self.assertIn('Hasta: 2026-10-31', pdf.call_args.kwargs['filtros_texto'])
+
+    def test_pdfs_escapan_texto_dinamico(self):
+        self.ticket.descripcion = '<b>hola <img src=x>'
+        self.ticket.save(update_fields=['descripcion'])
+        TicketActuacion.objects.create(
+            ticket=self.ticket, usuario=self.admin, tipo=TipoActuacion.COMENTARIO,
+            ciclo=1, contenido='<b>comentario <img src=x>',
+            estado_anterior=EstadoTicket.ABIERTO, estado_nuevo=EstadoTicket.ABIERTO,
+        )
+        self.client.force_authenticate(user=self.admin)
+        ficha = self.client.get(f'/api/tickets/{self.ticket.codigo}/timeline.pdf')
+        listado = self.client.get('/api/reportes/tickets.pdf')
+        self.assertEqual(ficha.status_code, 200)
+        self.assertEqual(listado.status_code, 200)
+        self.assertTrue(ficha.content.startswith(b'%PDF'))
+        self.assertTrue(listado.content.startswith(b'%PDF'))
+
+    def test_listado_y_reporte_no_agregan_consultas_por_ticket(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        self.client.force_authenticate(user=self.admin)
+        with CaptureQueriesContext(connection) as inicial_listado:
+            self.assertEqual(self.client.get('/api/tickets/?page_size=50').status_code, 200)
+        with CaptureQueriesContext(connection) as inicial_reporte:
+            self.assertEqual(
+                self.client.get('/api/tickets/reporte/?page_size=50').status_code,
+                200,
+            )
+        for indice in range(5):
+            crear_ticket_servicio(
+                creador=self.admin,
+                empresa=self.empresa,
+                area=self.area,
+                supervisor=self.supervisor,
+                prioridad=self.prioridad,
+                descripcion=f"Ticket extra {indice}",
+                fecha_observacion=date(2026, 10, 5),
+            )
+        with CaptureQueriesContext(connection) as final_listado:
+            self.assertEqual(self.client.get('/api/tickets/?page_size=50').status_code, 200)
+        with CaptureQueriesContext(connection) as final_reporte:
+            self.assertEqual(
+                self.client.get('/api/tickets/reporte/?page_size=50').status_code,
+                200,
+            )
+        self.assertLessEqual(
+            len(final_listado.captured_queries),
+            len(inicial_listado.captured_queries) + 1,
+        )
+        self.assertLessEqual(
+            len(final_reporte.captured_queries),
+            len(inicial_reporte.captured_queries) + 1,
+        )
+
+    def test_empresa_con_tickets_no_se_puede_eliminar(self):
+        self.client.force_authenticate(user=self.admin)
+        respuesta = self.client.delete(
+            f'/api/configuracion/admin/empresas/{self.empresa.rut}/'
+        )
+        self.assertEqual(respuesta.status_code, 400)
+        self.assertIn('detail', respuesta.data)
+
     def test_timeline_ticket_pdf(self):
         self.client.force_authenticate(user=self.admin)
         response = self.client.get(f'/api/tickets/{self.ticket.codigo}/timeline.pdf')
@@ -1262,6 +1506,15 @@ class APITicketsTestCase(ArchivosTemporalesMixin, TestCase):
         pub_resp = self.client.get(f'/api/consulta/{token}/')
         self.assertEqual(pub_resp.status_code, status.HTTP_200_OK)
         self.assertEqual(pub_resp.data['codigo'], self.ticket.codigo)
+        self.assertNotIn('contrato_detalle', pub_resp.data)
+        self.assertNotIn('puede_editar', pub_resp.data)
+        self.assertNotIn('acciones_permitidas', pub_resp.data)
+        self.assertIsNone(pub_resp.data['creador']['rut'])
+        self.assertEqual(pub_resp.data['supervisores_empresa'], [])
+        self.assertEqual(pub_resp.data['contrato'], self.contrato.codigo)
+        for actuacion in pub_resp.data['actuaciones']:
+            if actuacion['autor']:
+                self.assertNotIn('rut', actuacion['autor'])
 
         # 3. El token queda consumido y no puede reutilizarse
         repetida = self.client.get(f'/api/consulta/{token}/')
@@ -1798,6 +2051,46 @@ class EdicionTicketAPITestCase(ArchivosTemporalesMixin, TestCase):
         )
 
         self.assertEqual(respuesta.status_code, status.HTTP_200_OK, respuesta.data)
+
+    def test_editar_ticket_conserva_la_postergacion_del_plazo(self):
+        self.client.force_authenticate(user=self.usuario_sup)
+        self.assertEqual(
+            self.client.post(
+                f'/api/tickets/{self.ticket.codigo}/actuaciones/',
+                {'tipo': 'RESPUESTA', 'texto': 'Respuesta inicial'},
+            ).status_code,
+            201,
+        )
+        self.ticket.refresh_from_db()
+        vencimiento_original = self.ticket.fecha_vencimiento
+        self.client.force_authenticate(user=self.admin)
+        self.assertEqual(
+            self.client.post(
+                f'/api/tickets/{self.ticket.codigo}/actuaciones/',
+                {
+                    'tipo': 'SOLICITUD_SUBSANACION',
+                    'texto': 'Falta corregir',
+                    'dias_postergacion': 2,
+                },
+            ).status_code,
+            201,
+        )
+        self.ticket.refresh_from_db()
+        vencimiento_extendido = self.ticket.fecha_vencimiento
+        self.assertEqual(self.ticket.fecha_vencimiento_original, vencimiento_original)
+        self.assertNotEqual(vencimiento_extendido, vencimiento_original)
+
+        respuesta = self.client.patch(
+            f'/api/tickets/{self.ticket.codigo}/',
+            self._payload(descripcion="Descripción corregida"),
+            format='json',
+        )
+        self.assertEqual(respuesta.status_code, status.HTTP_200_OK, respuesta.data)
+        self.ticket.refresh_from_db()
+        self.assertEqual(self.ticket.fecha_vencimiento, vencimiento_extendido)
+        self.assertEqual(self.ticket.fecha_vencimiento_original, vencimiento_original)
+        ultima = self.ticket.actuaciones.filter(tipo=TipoActuacion.EDICION).order_by('-id').first()
+        self.assertNotIn('Fecha de vencimiento', ultima.contenido)
 
     def test_creador_no_puede_cambiar_fecha_sin_autorizacion(self):
         self.client.force_authenticate(user=self.inspector)

@@ -418,6 +418,55 @@ class AdminUsuariosAPITestCase(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.assertIsNone(response.data['area'])
 
+    def test_administra_permiso_de_contratos_solo_en_usuarios_municipales(self):
+        creacion = self.client.post('/api/configuracion/admin/usuarios/', {
+            'nombre': 'Inspector Contratos', 'correo': 'contratos@test.cl',
+            'rut': '12345678-5', 'rol': 'MUNICIPAL', 'cargo': 'INSPECTOR',
+            'area_id': self.area.id, 'password': 'password123',
+            'puede_modificar_contratos': True, 'is_active': True,
+        }, format='json')
+        self.assertEqual(creacion.status_code, status.HTTP_201_CREATED)
+        usuario = Usuario.objects.get(email='contratos@test.cl')
+        self.assertTrue(usuario.puede_modificar_contratos)
+
+        actualizacion = self.client.patch(
+            f'/api/configuracion/admin/usuarios/{usuario.pk}/',
+            {'puede_modificar_contratos': False}, format='json',
+        )
+        self.assertEqual(actualizacion.status_code, status.HTTP_200_OK)
+        usuario.refresh_from_db()
+        self.assertFalse(usuario.puede_modificar_contratos)
+
+        supervisor = Usuario.objects.create_user(
+            email='sup-contratos@test.cl', password='password123',
+            nombre='Supervisor', rol=RolUsuario.SUPERVISOR_EMPRESA,
+        )
+        Supervisor.objects.create(usuario=supervisor, empresa=self.empresa)
+        respuesta = self.client.patch(
+            f'/api/configuracion/admin/usuarios/{supervisor.pk}/',
+            {'puede_modificar_contratos': True}, format='json',
+        )
+        self.assertEqual(respuesta.status_code, status.HTTP_200_OK)
+        supervisor.refresh_from_db()
+        self.assertFalse(supervisor.puede_modificar_contratos)
+
+    def test_cambiar_password_por_admin_rota_la_sesion(self):
+        from uuid import uuid4
+        inspector = Usuario.objects.create_user(
+            email='clave@test.cl', password='password123',
+            nombre='Inspector Clave', rol=RolUsuario.USUARIO_MUNICIPAL,
+            area=self.area, sesion_id=uuid4(), rut='12345678-5',
+        )
+        sesion_anterior = inspector.sesion_id
+        respuesta = self.client.patch(
+            f'/api/configuracion/admin/usuarios/{inspector.pk}/',
+            {'password': 'NuevaClave123!'}, format='json',
+        )
+        self.assertEqual(respuesta.status_code, status.HTTP_200_OK)
+        inspector.refresh_from_db()
+        self.assertNotEqual(inspector.sesion_id, sesion_anterior)
+        self.assertTrue(inspector.check_password('NuevaClave123!'))
+
     def test_supervisor_no_puede_tener_area_municipal(self):
         response = self.client.post('/api/configuracion/admin/usuarios/', {
             'nombre': 'Supervisor', 'correo': 'supervisor-area@test.cl',

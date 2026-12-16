@@ -3,16 +3,132 @@ from urllib.parse import urlencode
 
 from django.core import signing
 from django.http import FileResponse, Http404
+from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import AllowAny
 from rest_framework.views import APIView
 
 from usuarios.acceso import es_administrador
 from .acceso import tickets_visibles
-from .models import TicketAdjunto, FotoBorrador, AdjuntoBorrador
+from .models import (
+    AdjuntoBorrador,
+    FotoBorrador,
+    TicketAdjunto,
+    TipoAdjunto,
+)
 
 
 FIRMA_ARCHIVO_PUBLICO = 'tickets.archivo-publico'
 VIGENCIA_ARCHIVO_PUBLICO = 15 * 60
+
+MAX_FOTOS = 5
+MAX_ADJUNTOS = 5
+MAX_TAMANO_ARCHIVO = 10 * 1024 * 1024
+EXTENSIONES_FOTO = {'jpg', 'jpeg', 'png', 'webp', 'gif'}
+EXTENSIONES_ADJUNTO = {'pdf', 'doc', 'docx', 'xls', 'xlsx', 'csv', 'txt'}
+
+_FIRMA_OLE = b'\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1'
+
+
+def _extension(archivo) -> str:
+    nombre = getattr(archivo, 'name', '') or ''
+    return nombre.rsplit('.', 1)[-1].lower() if '.' in nombre else ''
+
+
+def _cabecera(archivo) -> bytes:
+    try:
+        archivo.seek(0)
+        datos = archivo.read(16)
+        archivo.seek(0)
+        return datos
+    except (AttributeError, OSError):
+        return b''
+
+
+def _firma_foto(extension: str, cabecera: bytes) -> bool:
+    if extension in {'jpg', 'jpeg'}:
+        return cabecera.startswith(b'\xff\xd8\xff')
+    if extension == 'png':
+        return cabecera.startswith(b'\x89PNG\r\n\x1a\n')
+    if extension == 'gif':
+        return cabecera.startswith((b'GIF87a', b'GIF89a'))
+    if extension == 'webp':
+        return cabecera.startswith(b'RIFF') and cabecera[8:12] == b'WEBP'
+    return False
+
+
+def _firma_adjunto(extension: str, cabecera: bytes) -> bool:
+    if extension == 'pdf':
+        return cabecera.startswith(b'%PDF-')
+    if extension in {'docx', 'xlsx'}:
+        return cabecera.startswith(b'PK\x03\x04')
+    if extension in {'doc', 'xls'}:
+        return cabecera.startswith(_FIRMA_OLE)
+    if extension in {'csv', 'txt'}:
+        return b'\x00' not in cabecera
+    return False
+
+
+def _validar_tamano(archivo):
+    nombre = getattr(archivo, 'name', '') or 'archivo'
+    tamano = getattr(archivo, 'size', 0) or 0
+    if tamano <= 0:
+        raise ValidationError({'detail': f'«{nombre}» está vacío.'})
+    if tamano > MAX_TAMANO_ARCHIVO:
+        raise ValidationError({'detail': f'«{nombre}» supera los 10 MB.'})
+
+
+def validar_archivo_foto(archivo):
+    nombre = getattr(archivo, 'name', '') or 'archivo'
+    extension = _extension(archivo)
+    if extension not in EXTENSIONES_FOTO:
+        raise ValidationError({
+            'detail': f'«{nombre}» no es una fotografía permitida (JPG, PNG, WEBP o GIF).'
+        })
+    _validar_tamano(archivo)
+    if not _firma_foto(extension, _cabecera(archivo)):
+        raise ValidationError({
+            'detail': f'El contenido de «{nombre}» no corresponde a una fotografía válida.'
+        })
+
+
+def validar_archivo_adjunto(archivo):
+    nombre = getattr(archivo, 'name', '') or 'archivo'
+    extension = _extension(archivo)
+    if extension not in EXTENSIONES_ADJUNTO:
+        raise ValidationError({
+            'detail': f'«{nombre}» no es un formato permitido. Adjunta PDF, Word, Excel, CSV o TXT.'
+        })
+    _validar_tamano(archivo)
+    if not _firma_adjunto(extension, _cabecera(archivo)):
+        raise ValidationError({
+            'detail': f'El contenido de «{nombre}» no corresponde al formato declarado.'
+        })
+
+
+def clasificar_archivo(archivo) -> str:
+    if _extension(archivo) in EXTENSIONES_FOTO:
+        validar_archivo_foto(archivo)
+        return TipoAdjunto.FOTOGRAFIA
+    validar_archivo_adjunto(archivo)
+    return TipoAdjunto.DOCUMENTO
+
+
+def validar_archivos_adjuntos(archivos):
+    fotos = 0
+    adjuntos = 0
+    for archivo in archivos or []:
+        if clasificar_archivo(archivo) == TipoAdjunto.FOTOGRAFIA:
+            fotos += 1
+        else:
+            adjuntos += 1
+    if fotos > MAX_FOTOS:
+        raise ValidationError({
+            'detail': f'Puedes adjuntar hasta {MAX_FOTOS} fotografías por envío.'
+        })
+    if adjuntos > MAX_ADJUNTOS:
+        raise ValidationError({
+            'detail': f'Puedes adjuntar hasta {MAX_ADJUNTOS} antecedentes por envío.'
+        })
 
 
 def url_archivo_ticket(adjunto, consulta_publica=False):

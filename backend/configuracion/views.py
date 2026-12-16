@@ -229,6 +229,14 @@ class AdminEmpresaDetailView(generics.RetrieveUpdateDestroyAPIView):
             return generics.get_object_or_404(Empresa, pk=int(lookup))
         return generics.get_object_or_404(Empresa, rut__iexact=normalizar_rut(lookup))
 
+    def perform_destroy(self, instance):
+        try:
+            instance.delete()
+        except ProtectedError:
+            raise ValidationError({
+                'detail': 'No se puede eliminar una empresa con tickets u otros registros vinculados.'
+            })
+
 
 @extend_schema(summary="Admin: Listar y crear usuarios")
 class AdminUsuariosListView(generics.ListCreateAPIView):

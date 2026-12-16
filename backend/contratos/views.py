@@ -13,7 +13,7 @@ from configuracion.servicios import (
     plantilla_codigo_contrato,
 )
 from usuarios.models import RolUsuario
-from usuarios.acceso import empresa_supervisor_id
+from usuarios.acceso import empresa_supervisor_id, puede_modificar_contratos
 from usuarios.permisos import LecturaAutenticadaOAdministrador
 from .models import Empresa, Supervisor, Contrato, OrdenCompra
 from .serializers import (
@@ -28,7 +28,9 @@ from .notificaciones import notificar_actualizacion_contrato
 
 class SupervisorSoloLectura(BasePermission):
     def has_permission(self, request, view):
-        return request.user.rol != RolUsuario.SUPERVISOR_EMPRESA or request.method in SAFE_METHODS
+        if request.method in SAFE_METHODS:
+            return bool(request.user and request.user.is_authenticated and request.user.is_active)
+        return puede_modificar_contratos(request.user)
 
 
 @extend_schema(summary="Configuración de códigos de contrato")

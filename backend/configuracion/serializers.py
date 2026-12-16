@@ -1,3 +1,5 @@
+from uuid import uuid4
+
 from django.db import transaction
 from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
@@ -135,6 +137,7 @@ class AdminUsuarioSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'nombre', 'correo', 'rut', 'rol', 'cargo', 'empresa',
             'empresa_rut', 'is_active', 'password', 'puede_reabrir',
+            'puede_modificar_contratos',
             'area_id', 'areas_ids', 'area', 'areas', 'invitacion_pendiente',
         ]
 
@@ -219,6 +222,8 @@ class AdminUsuarioSerializer(serializers.ModelSerializer):
 
         attrs['areas'] = areas
         attrs['area'] = areas[0] if areas else None
+        if attrs['rol'] == RolUsuario.SUPERVISOR_EMPRESA:
+            attrs['puede_modificar_contratos'] = False
         attrs.pop('cargo', None)
         attrs.pop('empresa_rut', None)
         if (
@@ -251,6 +256,7 @@ class AdminUsuarioSerializer(serializers.ModelSerializer):
             setattr(instance, campo, valor)
         if password:
             instance.set_password(password)
+            instance.sesion_id = uuid4()
         instance.save()
         if areas is not None:
             instance.areas.set(areas)

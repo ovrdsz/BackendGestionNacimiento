@@ -12,6 +12,7 @@ from .servicios import calcular_dias_restantes, hoy_en_chile
 from .serializers import ActuacionRecienteSerializer
 from .reportes import generar_pdf_listado_tickets, generar_pdf_timeline_ticket
 from .acceso import obtener_ticket_visible, tickets_visibles, filtrar_por_supervisor_respuesta
+from .validacion import fecha_query
 
 
 class DashboardView(APIView):
@@ -50,8 +51,8 @@ class DashboardView(APIView):
         queryset = tickets_visibles(user).filter(es_borrador=False)
 
         # El periodo se mide por fecha de creación del ticket.
-        fecha_desde = request.query_params.get('fecha_desde')
-        fecha_hasta = request.query_params.get('fecha_hasta')
+        fecha_desde = fecha_query(request.query_params.get('fecha_desde'), 'fecha_desde')
+        fecha_hasta = fecha_query(request.query_params.get('fecha_hasta'), 'fecha_hasta')
         todo = request.query_params.get('todo') == '1'
         queryset_periodo = queryset
         if fecha_desde:
@@ -130,7 +131,7 @@ class DashboardView(APIView):
 
         # Próximos a vencer (o vencidos aún no cerrados)
         proximos_qs = (
-            queryset.filter(
+            queryset_periodo.filter(
                 estado__in=[
                     EstadoTicket.ABIERTO,
                     EstadoTicket.RESPONDIDO,
@@ -159,7 +160,7 @@ class DashboardView(APIView):
         act_qs = TicketActuacion.objects.select_related(
             'ticket', 'usuario', 'ticket__empresa'
         ).order_by('-created_at')
-        act_qs = act_qs.filter(ticket__in=queryset)
+        act_qs = act_qs.filter(ticket__in=queryset_periodo)
         act_qs = act_qs[:5]
 
         actividad_data = ActuacionRecienteSerializer(act_qs, many=True, context={'request': request}).data
@@ -234,10 +235,15 @@ class ReporteTicketsPDFView(APIView):
             queryset = queryset.filter(estado=estado_param.upper().strip())
             filtros_desc.append(f"Estado: {estado_param}")
 
-        fecha_desde = request.query_params.get('fecha_desde')
+        fecha_desde = fecha_query(request.query_params.get('fecha_desde'), 'fecha_desde')
         if fecha_desde:
             queryset = queryset.filter(fecha_creacion__date__gte=fecha_desde)
-            filtros_desc.append(f"Desde: {fecha_desde}")
+            filtros_desc.append(f"Desde: {fecha_desde.isoformat()}")
+
+        fecha_hasta = fecha_query(request.query_params.get('fecha_hasta'), 'fecha_hasta')
+        if fecha_hasta:
+            queryset = queryset.filter(fecha_creacion__date__lte=fecha_hasta)
+            filtros_desc.append(f"Hasta: {fecha_hasta.isoformat()}")
 
         supervisor = request.query_params.get('supervisor') or request.query_params.get('supervisor_id')
         queryset = filtrar_por_supervisor_respuesta(queryset, supervisor)

@@ -9,7 +9,7 @@ from django.utils import timezone
 from rest_framework.test import APITestCase
 
 from usuarios.models import RolUsuario, Usuario
-from .models import BorradorTicket, FotoBorrador
+from .models import BorradorTicket, FotoBorrador, AdjuntoBorrador
 
 
 class LimiteBorradoresTests(APITestCase):
@@ -53,3 +53,73 @@ class LimiteBorradoresTests(APITestCase):
             self.assertIn(uuid.UUID(nuevo), ids)
             self.assertFalse(os.path.exists(ruta_foto))
             self.assertTrue(BorradorTicket.objects.filter(pk=ajeno).exists())
+
+    def test_patch_con_version_obsoleta_devuelve_conflicto_sin_pisar(self):
+        self.client.force_authenticate(self.usuario)
+        borrador_id = self._crear(self.usuario, 'Original')
+        primera = self.client.patch(
+            f'/api/borradores/{borrador_id}/',
+            {'version': 1, 'datos': {'descripcion': 'Primera'}},
+            format='json',
+        )
+        self.assertEqual(primera.status_code, 200)
+        self.assertEqual(primera.data['version'], 2)
+
+        obsoleta = self.client.patch(
+            f'/api/borradores/{borrador_id}/',
+            {'version': 1, 'datos': {'descripcion': 'Pisada'}},
+            format='json',
+        )
+        self.assertEqual(obsoleta.status_code, 409)
+        self.assertEqual(
+            BorradorTicket.objects.get(pk=borrador_id).datos['descripcion'],
+            'Primera',
+        )
+
+    def test_carga_valida_formato_cantidad_y_elimina_archivos_huerfanos(self):
+        foto_valida = b'\x89PNG\r\n\x1a\nfoto'
+        with TemporaryDirectory() as directorio, override_settings(MEDIA_ROOT=directorio):
+            borrador_id = self._crear(self.usuario, 'Con archivos')
+            self.client.force_authenticate(self.usuario)
+            invalida = self.client.post(
+                f'/api/borradores/{borrador_id}/fotos/',
+                {'archivo': SimpleUploadedFile('falsa.png', b'no es imagen', content_type='image/png')},
+                format='multipart',
+            )
+            self.assertEqual(invalida.status_code, 400)
+
+            subidas = []
+            for indice in range(5):
+                respuesta = self.client.post(
+                    f'/api/borradores/{borrador_id}/fotos/',
+                    {'archivo': SimpleUploadedFile(f'foto{indice}.png', foto_valida, content_type='image/png')},
+                    format='multipart',
+                )
+                self.assertEqual(respuesta.status_code, 201)
+                subidas.append(respuesta.data['id'])
+            sexta = self.client.post(
+                f'/api/borradores/{borrador_id}/fotos/',
+                {'archivo': SimpleUploadedFile('extra.png', foto_valida, content_type='image/png')},
+                format='multipart',
+            )
+            self.assertEqual(sexta.status_code, 400)
+
+            foto = FotoBorrador.objects.get(pk=subidas[0])
+            ruta_foto = foto.archivo.path
+            self.assertTrue(os.path.exists(ruta_foto))
+            self.assertEqual(self.client.delete(
+                f'/api/borradores/{borrador_id}/fotos/{subidas[0]}/',
+            ).status_code, 204)
+            self.assertFalse(os.path.exists(ruta_foto))
+
+            documento = self.client.post(
+                f'/api/borradores/{borrador_id}/adjuntos/',
+                {'archivo': SimpleUploadedFile('informe.pdf', b'%PDF-1.4\ncontenido', content_type='application/pdf')},
+                format='multipart',
+            )
+            self.assertEqual(documento.status_code, 201)
+            adjunto = AdjuntoBorrador.objects.get(pk=documento.data['id'])
+            ruta_adjunto = adjunto.archivo.path
+            self.assertTrue(os.path.exists(ruta_adjunto))
+            self.assertEqual(self.client.delete(f'/api/borradores/{borrador_id}/').status_code, 204)
+            self.assertFalse(os.path.exists(ruta_adjunto))

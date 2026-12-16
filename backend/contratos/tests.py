@@ -267,6 +267,64 @@ class ContratoAPITestCase(APITestCase):
         self.assertEqual(respuesta.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn('codigo', respuesta.data)
 
+    def test_solo_quien_tiene_permiso_modifica_contratos_y_ordenes(self):
+        hoy = timezone.localdate()
+        contrato = Contrato.objects.create(
+            codigo='CT-PERMISO', nombre='Permiso', empresa=self.empresa,
+            fecha_inicio=hoy, fecha_termino=hoy + timedelta(days=30),
+        )
+        inspector = Usuario.objects.create_user(
+            email='inspector-contratos@test.cl', password='pass',
+            nombre='Inspector', rut='22.222.222-2',
+            rol=RolUsuario.USUARIO_MUNICIPAL,
+        )
+        self.client.force_authenticate(user=inspector)
+        self.assertEqual(self.client.patch(
+            f'/api/contratos/{contrato.codigo}/',
+            {'fecha_termino': (hoy + timedelta(days=60)).isoformat()},
+            format='json',
+        ).status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(self.client.post(
+            f'/api/contratos/{contrato.pk}/ordenes-compra/',
+            {'codigo': 'OC-1', 'monto': '1000', 'fecha': hoy.isoformat()},
+            format='json',
+        ).status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(self.client.post('/api/contratos/', {
+            'codigo': 'CT-NUEVO', 'nombre': 'Nuevo', 'empresa_rut': self.empresa.rut,
+            'fecha_inicio': (hoy + timedelta(days=31)).isoformat(),
+            'fecha_termino': (hoy + timedelta(days=90)).isoformat(),
+        }, format='json').status_code, status.HTTP_403_FORBIDDEN)
+
+        inspector.puede_modificar_contratos = True
+        inspector.save(update_fields=['puede_modificar_contratos'])
+        self.assertEqual(self.client.patch(
+            f'/api/contratos/{contrato.codigo}/',
+            {'fecha_termino': (hoy + timedelta(days=60)).isoformat()},
+            format='json',
+        ).status_code, status.HTTP_200_OK)
+        self.assertEqual(self.client.post(
+            f'/api/contratos/{contrato.pk}/ordenes-compra/',
+            {'codigo': 'OC-1', 'monto': '1000', 'fecha': hoy.isoformat()},
+            format='json',
+        ).status_code, status.HTTP_201_CREATED)
+
+        supervisor = Usuario.objects.create_user(
+            email='sup-contratos@test.cl', password='pass',
+            nombre='Supervisor', rol=RolUsuario.SUPERVISOR_EMPRESA,
+        )
+        Supervisor.objects.create(usuario=supervisor, empresa=self.empresa)
+        self.client.force_authenticate(user=supervisor)
+        self.assertEqual(self.client.patch(
+            f'/api/contratos/{contrato.codigo}/',
+            {'fecha_termino': (hoy + timedelta(days=70)).isoformat()},
+            format='json',
+        ).status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(self.client.post(
+            f'/api/contratos/{contrato.pk}/ordenes-compra/',
+            {'codigo': 'OC-2', 'monto': '1000', 'fecha': hoy.isoformat()},
+            format='json',
+        ).status_code, status.HTTP_403_FORBIDDEN)
+
     def test_configuracion_de_codigo_queda_visible_para_usuarios_municipales(self):
         self.client.patch(
             '/api/configuracion/',

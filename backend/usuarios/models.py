@@ -89,6 +89,11 @@ class Usuario(AbstractBaseUser, PermissionsMixin):
         verbose_name='Puede reabrir tickets cerrados',
         help_text='Atribución formal requerida para reabrir tickets cerrados',
     )
+    puede_modificar_contratos = models.BooleanField(
+        default=False,
+        verbose_name='Puede administrar contratos y órdenes de compra',
+        help_text='Permite crear y modificar contratos y órdenes de compra.',
+    )
     is_active = models.BooleanField(default=True, verbose_name='Activo')
     is_staff = models.BooleanField(default=False, verbose_name='Es staff (Acceso al panel de administración)')
     intentos_login_fallidos = models.PositiveSmallIntegerField(

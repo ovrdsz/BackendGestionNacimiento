@@ -83,6 +83,31 @@ class AuthTests(TestCase):
         self.assertEqual(refresco_vigente.status_code, status.HTTP_200_OK)
         self.assertIn('access', refresco_vigente.data)
 
+    def test_logout_invalida_tokens_activos(self):
+        login = self.client.post(
+            reverse('auth_login'),
+            {'correo': self.user.email, 'password': 'Password123!'},
+            content_type='application/json',
+        )
+        access = login.data['access']
+        refresh = login.data['refresh']
+        cierre = self.client.post(
+            reverse('auth_logout'),
+            HTTP_AUTHORIZATION=f'Bearer {access}',
+        )
+        self.assertEqual(cierre.status_code, status.HTTP_200_OK)
+        me = self.client.get(
+            reverse('auth_me'),
+            HTTP_AUTHORIZATION=f'Bearer {access}',
+        )
+        self.assertEqual(me.status_code, status.HTTP_401_UNAUTHORIZED)
+        refresco = self.client.post(
+            reverse('auth_refresh'),
+            {'refresh': refresh},
+            content_type='application/json',
+        )
+        self.assertEqual(refresco.status_code, status.HTTP_401_UNAUTHORIZED)
+
     def test_cuenta_existente_sin_area_puede_iniciar_sesion(self):
         response = self.client.post(reverse('auth_login'), {
             'correo': self.user.email, 'password': 'Password123!',
@@ -378,6 +403,27 @@ class RecuperacionPasswordTests(TestCase):
             self.client.get(self.url(token)).status_code,
             status.HTTP_400_BAD_REQUEST,
         )
+
+    def test_restablecer_password_invalida_la_sesion_activa(self):
+        login = self.client.post(
+            reverse('auth_login'),
+            {'correo': self.usuario.email, 'password': 'Password123!'},
+            content_type='application/json',
+        )
+        self.assertEqual(login.status_code, status.HTTP_200_OK)
+        token = token_recuperacion.make_token(self.usuario)
+        response = self.client.post(
+            self.url(token),
+            {'password': 'NuevaClave123!', 'password_confirm': 'NuevaClave123!'},
+            content_type='application/json',
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        refresco = self.client.post(
+            reverse('auth_refresh'),
+            {'refresh': login.data['refresh']},
+            content_type='application/json',
+        )
+        self.assertEqual(refresco.status_code, status.HTTP_401_UNAUTHORIZED)
 
     def test_rechaza_password_numerica(self):
         token = token_recuperacion.make_token(self.usuario)
