@@ -26,8 +26,8 @@ class PrioridadAdmin(admin.ModelAdmin):
 
 @admin.register(DestinatarioNotificacion)
 class DestinatarioNotificacionAdmin(admin.ModelAdmin):
-    list_display = ('nombre', 'correo', 'activo', 'created_at')
-    list_filter = ('activo',)
+    list_display = ('nombre', 'correo', 'area', 'empresa', 'activo', 'created_at')
+    list_filter = ('activo', 'area', 'empresa')
     search_fields = ('nombre', 'correo')
 
 

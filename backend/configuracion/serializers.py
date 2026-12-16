@@ -7,7 +7,7 @@ from rest_framework.validators import UniqueValidator
 from contratos.models import Empresa, Supervisor
 from usuarios.models import RolUsuario, Usuario, validar_areas_usuario
 from usuarios.rut import normalizar_rut
-from usuarios.serializers import AreaResumenSerializer
+from usuarios.serializers import AreaResumenSerializer, EmpresaResumenSerializer
 from .models import Area, Prioridad, ParametroSistema, DestinatarioNotificacion
 from .servicios import dias_plazo_mayor
 
@@ -84,9 +84,50 @@ class PrioridadSerializer(serializers.ModelSerializer):
 
 
 class DestinatarioNotificacionSerializer(serializers.ModelSerializer):
+    area_id = serializers.PrimaryKeyRelatedField(
+        source='area',
+        queryset=Area.objects.all(),
+        required=False,
+        allow_null=True,
+    )
+    empresa_rut = serializers.CharField(
+        write_only=True,
+        required=False,
+        allow_blank=True,
+        allow_null=True,
+        max_length=12,
+    )
+    area = AreaResumenSerializer(read_only=True, allow_null=True)
+    empresa = EmpresaResumenSerializer(read_only=True, allow_null=True)
+
     class Meta:
         model = DestinatarioNotificacion
-        fields = ['id', 'nombre', 'correo', 'activo']
+        fields = [
+            'id', 'nombre', 'correo', 'area_id', 'empresa_rut',
+            'area', 'empresa', 'activo',
+        ]
+
+    def validate(self, attrs):
+        area = attrs.get('area', self.instance.area if self.instance else None)
+        if 'empresa_rut' in attrs:
+            rut = attrs.get('empresa_rut')
+        elif self.instance and self.instance.empresa:
+            rut = self.instance.empresa.rut
+        else:
+            rut = None
+        rut = normalizar_rut(rut) if rut and str(rut).strip() else ''
+        empresa = Empresa.objects.filter(rut__iexact=rut).first() if rut else None
+        if rut and not empresa:
+            raise serializers.ValidationError({
+                'empresa_rut': 'Selecciona una empresa válida.'
+            })
+        if bool(area) == bool(empresa):
+            raise serializers.ValidationError({
+                'area_id': 'Selecciona un área o una empresa, pero no ambas.'
+            })
+        attrs['empresa'] = empresa
+        attrs.pop('empresa_rut', None)
+        return attrs
 
 
 class AdminUsuarioSerializer(serializers.ModelSerializer):

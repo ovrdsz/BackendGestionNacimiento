@@ -51,6 +51,22 @@ class Prioridad(models.Model):
 class DestinatarioNotificacion(models.Model):
     nombre = models.CharField(max_length=150, verbose_name="Nombre")
     correo = models.EmailField(unique=True, verbose_name="Correo electrónico")
+    area = models.ForeignKey(
+        Area,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="destinatarios_notificacion",
+        verbose_name="Área",
+    )
+    empresa = models.ForeignKey(
+        "contratos.Empresa",
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="destinatarios_notificacion",
+        verbose_name="Empresa",
+    )
     activo = models.BooleanField(default=True, verbose_name="Activo")
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="Fecha de creación")
 
@@ -59,6 +75,12 @@ class DestinatarioNotificacion(models.Model):
         verbose_name = "Destinatario de Notificación"
         verbose_name_plural = "Destinatarios de Notificación"
         ordering = ["nombre"]
+        constraints = [
+            models.CheckConstraint(
+                condition=~models.Q(area__isnull=False, empresa__isnull=False),
+                name="destinatario_un_solo_alcance",
+            ),
+        ]
 
     def __str__(self):
         return f"{self.nombre} <{self.correo}>"

@@ -740,6 +740,54 @@ class DirectorAdministracionAPITestCase(APITestCase):
         self.assertEqual(supervisor.rol, RolUsuario.SUPERVISOR_EMPRESA)
 
 
+class DestinatariosAPITestCase(APITestCase):
+    def setUp(self):
+        self.admin = Usuario.objects.create_user(
+            email='admin-dest@test.cl',
+            password='password123',
+            nombre='Administradora',
+            rol=RolUsuario.ADMINISTRADOR,
+        )
+        self.area = Area.objects.create(nombre='Obras Destinatarios')
+        self.empresa = Empresa.objects.create(
+            rut='77123456-8',
+            nombre='Empresa Destinatarios',
+        )
+        self.client.force_authenticate(self.admin)
+
+    def test_alcance_exige_area_o_empresa(self):
+        respuesta = self.client.post(
+            '/api/configuracion/destinatarios/',
+            {'nombre': 'Obras', 'correo': 'obras@test.cl', 'area_id': self.area.id, 'empresa_rut': None},
+            format='json',
+        )
+        self.assertEqual(respuesta.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(respuesta.data['area']['id'], self.area.id)
+        self.assertIsNone(respuesta.data['empresa'])
+
+        respuesta = self.client.post(
+            '/api/configuracion/destinatarios/',
+            {'nombre': 'Empresa', 'correo': 'empresa@test.cl', 'area_id': None, 'empresa_rut': self.empresa.rut},
+            format='json',
+        )
+        self.assertEqual(respuesta.status_code, status.HTTP_201_CREATED)
+        self.assertIsNone(respuesta.data['area'])
+        self.assertEqual(respuesta.data['empresa']['rut'], self.empresa.rut)
+
+        invalidos = (
+            {'nombre': 'Ambos', 'correo': 'ambos@test.cl', 'area_id': self.area.id, 'empresa_rut': self.empresa.rut},
+            {'nombre': 'Ninguno', 'correo': 'ninguno@test.cl'},
+            {'nombre': 'Inexistente', 'correo': 'inexistente@test.cl', 'empresa_rut': '99999999-9'},
+        )
+        for datos in invalidos:
+            with self.subTest(nombre=datos['nombre']):
+                respuesta = self.client.post(
+                    '/api/configuracion/destinatarios/', datos, format='json',
+                )
+                self.assertEqual(respuesta.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(DestinatarioNotificacion.objects.count(), 2)
+
+
 class PrioridadesAPITestCase(APITestCase):
     def setUp(self):
         self.admin = Usuario.objects.create_user(
@@ -990,7 +1038,9 @@ class BorrarDatosCommandTestCase(TestCase):
 
             area = Area.objects.create(nombre="Obras Municipales")
             prioridad = Prioridad.objects.create(nombre="Alta", dias_habiles=3, orden=1)
-            DestinatarioNotificacion.objects.create(nombre="Externo", correo="externo@test.cl")
+            DestinatarioNotificacion.objects.create(
+                nombre="Externo", correo="externo@test.cl", area=area,
+            )
 
             Usuario.objects.create_user(
                 email="otro@test.cl",

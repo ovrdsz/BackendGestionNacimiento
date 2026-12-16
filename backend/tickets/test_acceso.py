@@ -410,11 +410,28 @@ class AccesoTicketsTests(APITestCase):
 
     def test_avisos_dinamicos_deduplican_y_respetan_bajas_y_alcance(self):
         for correo in (self.sup2.email.upper(), self.creador.email.upper(), self.otro_creador.email, 'seguimiento@municipio.cl'):
-            DestinatarioNotificacion.objects.create(nombre='Avisos', correo=correo)
+            DestinatarioNotificacion.objects.create(
+                nombre='Avisos', correo=correo, area=self.obras,
+            )
+        DestinatarioNotificacion.objects.create(
+            nombre='Empresa Uno', correo='empresa@municipio.cl', empresa=self.empresa,
+        )
+        DestinatarioNotificacion.objects.create(
+            nombre='Otra área', correo='transito@municipio.cl', area=self.transito,
+        )
+        DestinatarioNotificacion.objects.create(
+            nombre='Otra empresa', correo='otra-empresa@municipio.cl', empresa=self.otra_empresa,
+        )
+        DestinatarioNotificacion.objects.create(
+            nombre='Sin alcance', correo='sin-alcance@municipio.cl',
+        )
         with self.captureOnCommitCallbacks(execute=True):
             notificar_evento_servicio(self.t1, TipoActuacion.CREACION, 'Creación', actor=self.creador)
         correos = [c.lower() for c in mail.outbox[-1].bcc]
-        self.assertEqual(set(correos), {self.sup1.email, self.sup2.email, 'seguimiento@municipio.cl'})
+        self.assertEqual(
+            set(correos),
+            {self.sup1.email, self.sup2.email, 'seguimiento@municipio.cl', 'empresa@municipio.cl'},
+        )
         self.assertEqual(len(correos), len(set(correos)))
         nuevo = Usuario.objects.create_user(email='nuevo-supervisor@test.cl', nombre='Nuevo', rol=RolUsuario.SUPERVISOR_EMPRESA)
         Supervisor.objects.create(usuario=nuevo, empresa=self.empresa)
@@ -422,11 +439,16 @@ class AccesoTicketsTests(APITestCase):
         self.perfil1.save()
         self.sup2.is_active = False
         self.sup2.save()
-        DestinatarioNotificacion.objects.create(nombre='Antiguo', correo=self.sup1.email)
+        DestinatarioNotificacion.objects.create(
+            nombre='Antiguo', correo=self.sup1.email, area=self.obras,
+        )
         with self.captureOnCommitCallbacks(execute=True):
             notificar_evento_servicio(self.t1, TipoActuacion.RECORDATORIO, 'Recordatorio', actor=self.creador)
         correos = {c.lower() for c in mail.outbox[-1].bcc}
-        self.assertEqual(correos, {nuevo.email, 'seguimiento@municipio.cl'})
+        self.assertEqual(
+            correos,
+            {nuevo.email, 'seguimiento@municipio.cl', 'empresa@municipio.cl'},
+        )
         self.assertTrue(Notificacion.objects.filter(usuario=nuevo, tipo=TipoActuacion.RECORDATORIO).exists())
 
     @override_settings(DEBUG=True, EMAIL_REDIRECT_TO='prueba@test.cl')

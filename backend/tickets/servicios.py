@@ -3,6 +3,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Optional, List
 from django.db import transaction
+from django.db.models import Q
 from django.db.models.functions import Lower
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError, PermissionDenied
@@ -926,7 +927,11 @@ def notificar_evento_servicio(
     # Email notification
     normalizar = lambda correo: correo.strip().lower()
     emails = {normalizar(u.email): u.email.strip() for u in destinatarios if u.email}
-    adicionales = list(DestinatarioNotificacion.objects.filter(activo=True).values_list('correo', flat=True))
+    adicionales = list(
+        DestinatarioNotificacion.objects.filter(activo=True).filter(
+            Q(area_id=ticket.area_id) | Q(empresa_id=ticket.empresa_id)
+        ).values_list('correo', flat=True)
+    )
     cuentas = {}
     for usuario in Usuario.objects.annotate(correo_normalizado=Lower('email')).filter(
         correo_normalizado__in=[normalizar(correo) for correo in adicionales],
